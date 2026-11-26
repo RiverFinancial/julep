@@ -12,12 +12,12 @@ defmodule Julep.Telemetry do
   ## Connection attempts
 
     * `[:julep, :connect, :start]` - a connection attempt begins.
-      * Measurements: `:system_time` and `:monotonic_time`.
+      * Measurements: `:system_time`.
       * Metadata: `:attempt`, the attempt number since the last successful
         connection, starting at 1.
 
     * `[:julep, :connect, :stop]` - the attempt ends.
-      * Measurements: `:duration` and `:monotonic_time`.
+      * Measurements: `:duration`.
       * Metadata: `:attempt`, and `:result`, which is `:ok` or
         `{:error, reason}` with the reason `c:Julep.handle_disconnect/2`
         receives.
@@ -44,7 +44,7 @@ defmodule Julep.Telemetry do
 
     :telemetry.execute(
       [:julep, :connect, :start],
-      %{system_time: System.system_time(), monotonic_time: now},
+      %{system_time: System.system_time()},
       Map.put(metadata, :attempt, attempt)
     )
 
@@ -59,7 +59,7 @@ defmodule Julep.Telemetry do
 
     :telemetry.execute(
       [:julep, :connect, :stop],
-      %{duration: now - started, monotonic_time: now},
+      %{duration: now - started},
       Map.merge(metadata, %{attempt: attempt, result: result})
     )
 

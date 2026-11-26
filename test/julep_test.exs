@@ -464,13 +464,14 @@ defmodule JulepTest do
 
       start_client(url: url)
 
-      assert_receive {:telemetry, [:julep, :connect, :start], %{system_time: _time},
+      assert_receive {:telemetry, [:julep, :connect, :start], start,
                       %{module: TestClient, attempt: 1}}
 
-      assert_receive {:telemetry, [:julep, :connect, :stop], %{duration: duration},
-                      %{attempt: 1, result: :ok}}
+      assert_receive {:telemetry, [:julep, :connect, :stop], stop, %{attempt: 1, result: :ok}}
 
-      assert duration >= 0
+      assert [:system_time] == Map.keys(start)
+      assert [:duration] == Map.keys(stop)
+      assert stop.duration >= 0
     end
 
     test "numbers consecutive failed attempts" do
