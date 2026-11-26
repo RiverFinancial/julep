@@ -7,7 +7,8 @@ defmodule Julep.TestServer do
   #   :echo                            - echo text and binary frames
   #   :idle                            - accept and never send
   #   :manual                          - report {:server, pid}, then push a frame
-  #                                      on {:push, frame} or close on :close
+  #                                      on {:push, frame}, or close on :close or
+  #                                      {:close, reason}
   #   {:reject_upgrade, status}        - answer the upgrade with that status
   #   {:manual_reject_upgrade, status} - report {:upgrade_pending, pid}, then
   #                                      answer with that status on :reject
@@ -115,6 +116,7 @@ defmodule Julep.TestServer.Handler do
 
   @impl WebSock
   def handle_info({:push, frame}, state), do: {:push, frame, state}
-  def handle_info(:close, state), do: {:stop, :normal, {1000, "bye"}, state}
+  def handle_info(:close, state), do: handle_info({:close, "bye"}, state)
+  def handle_info({:close, reason}, state), do: {:stop, :normal, {1000, reason}, state}
   def handle_info(_message, state), do: {:ok, state}
 end

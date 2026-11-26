@@ -122,6 +122,37 @@ defmodule Julep.Server do
     Session.close(state.session)
   end
 
+  # Crash reports and :sys.get_status/1 show the handler's state, as for any
+  # GenServer, but none of the connection's internals: Mint's buffers and socket
+  # messages carry frame bytes, TLS options can carry key material, and a URL's
+  # query can carry a signature.
+  @impl GenServer
+  def format_status(status) do
+    status
+    |> Map.replace_lazy(:state, &summarize/1)
+    |> Map.replace_lazy(:message, &redact_message/1)
+  end
+
+  defp summarize(%State{} = state) do
+    %{endpoint: endpoint, proxy: proxy} = state.plan
+
+    %{
+      handler: state.handler.module,
+      handler_state: state.handler.state,
+      phase: state.phase,
+      attempt: state.attempt,
+      url: "#{endpoint.scheme}://#{endpoint.host}:#{endpoint.port}#{endpoint.path}",
+      proxy: proxy && "#{proxy.scheme}://#{proxy.host}:#{proxy.port}"
+    }
+  end
+
+  defp summarize(state), do: state
+
+  defp redact_message({tag, socket, data}) when tag in [:tcp, :ssl] and is_binary(data),
+    do: {tag, socket, :redacted}
+
+  defp redact_message(message), do: message
+
   defp connect(state) do
     timeout = state.policy.connect_timeout
     dial = Dialer.start(Plan.dial(state.plan, timeout, []), timeout)

@@ -1,6 +1,8 @@
 defmodule JulepTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Julep.NotConnectedError
   alias Julep.TestClient
   alias Julep.TestServer
@@ -186,6 +188,27 @@ defmodule JulepTest do
 
       assert_receive {:terminated, :done}
       assert_receive {:EXIT, ^client, :done}
+    end
+  end
+
+  describe "crash reports" do
+    test "leave out the URL's query and the socket's bytes" do
+      Process.flag(:trap_exit, true)
+      port = TestServer.start(self(), :manual)
+
+      log =
+        capture_log(fn ->
+          client =
+            start_client(url: ws_url(port) <> "?sig=secret", on_disconnect: {:stop, :gone})
+
+          assert_receive {:server, server}
+          send(server, {:close, "bye"})
+          assert_receive {:EXIT, ^client, :gone}
+        end)
+
+      assert log =~ "Julep.TestClient"
+      assert log =~ ~r/Last message: \{:tcp, #Port<[\d.]+>, :redacted\}/
+      refute log =~ "secret"
     end
   end
 
