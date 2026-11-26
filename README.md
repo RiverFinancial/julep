@@ -3,25 +3,28 @@
 WebSocket clients for Elixir, built on [Mint](https://github.com/elixir-mint/mint)
 and [Mint.WebSocket](https://github.com/elixir-mint/mint_web_socket).
 
-A Julep client is a process that owns one WebSocket connection for its whole
-life. Julep dials the server, upgrades the connection, answers pings and
-reconnects when the connection drops. Your module decides what happens to
-frames and lifecycle events through callbacks shaped like a GenServer's.
+A Julep client is a GenServer that speaks WebSocket. It handles the nuances of
+the protocol for you, from the upgrade to the closing handshake, and comes with
+what a long-lived connection needs:
 
-  * Reconnects with backoff, sends keepalive pings and drops idle connections.
-  * Tunnels `wss://` connections through HTTP and HTTPS proxies.
-  * Shapes the upgrade request before every attempt, so signatures stay fresh.
-  * Rejects server frames that break RFC 6455, which Mint.WebSocket accepts.
-  * Emits telemetry for connection attempts, disconnects and frames.
+  * Sends and receives text and binary frames.
+  * Reconnects with configurable backoff.
+  * Sends keepalive heartbeats and drops idle connections.
+  * Lets you sign or shape the request on every connection attempt.
+  * Tunnels through HTTP and HTTPS proxies.
+  * Emits `:telemetry` for connection attempts, disconnects and frames.
+  * Applies stricter frame checks than `Mint.WebSocket`, per RFC 6455.
 
 Julep is not released yet, and its API may change before 0.1.0.
 
 ## Installation
 
+Requires Elixir 1.18 or later. Tested on OTP 27 and 29.
+
 ```elixir
 def deps do
   [
-    {:julep, "~> 0.1"}
+    {:julep, github: "RiverFinancial/julep"}
   ]
 end
 ```
@@ -32,12 +35,11 @@ end
 defmodule MyApp.Ticker do
   use Julep
 
-  def start_link(url), do: Julep.start_link(__MODULE__, url: url, keepalive: 15_000)
+  def start_link(url), do: Julep.start_link(__MODULE__, url: url)
 
   @impl Julep
   def init(_arg), do: {:ok, %{}}
 
-  # Runs after every successful connection, including reconnects.
   @impl Julep
   def handle_connect(state),
     do: {:noreply, state, {:send, {:text, ~s({"subscribe":"ticker"})}}}
@@ -51,7 +53,6 @@ defmodule MyApp.Ticker do
   @impl Julep
   def handle_disconnect(_reason, state), do: {:reconnect, state}
 
-  # Runs before every connection attempt, so the timestamp is always fresh.
   @impl Julep
   def prepare(:upgrade, request, _state) do
     timestamp = Integer.to_string(System.os_time(:second))
@@ -62,39 +63,32 @@ defmodule MyApp.Ticker do
 end
 ```
 
-Start it under a supervisor, which `use Julep` makes possible with a
-`child_spec/1`:
+Start it under a supervisor:
 
 ```elixir
 children = [{MyApp.Ticker, "wss://example.com/ws"}]
 ```
 
-Or start it and wait for the first connection in one call:
+Or start it and wait for the first connection:
 
 ```elixir
 {:ok, pid} = Julep.connect(MyApp.Ticker, url: "wss://example.com/ws")
 ```
 
-See `Julep` for the callbacks, their return values and every option.
+## Limits
 
-## Proxies
+  * HTTP/1.1 only.
+  * No WebSocket extensions, such as per-message compression.
+  * No `ws://` through a proxy. Only `wss://` URLs can be tunnelled.
+  * No queueing. A frame sent while disconnected is never held for later.
 
-Julep tunnels `wss://` connections through an HTTP or HTTPS proxy with a
-`CONNECT` request, negotiating TLS with the server inside the tunnel. It does not
-read proxy settings from the environment, so resolve them the way your
-application does and pass a `Julep.Proxy`:
+## Documentation
 
-```elixir
-{:ok, proxy} = Julep.Proxy.new(System.fetch_env!("HTTPS_PROXY"))
-Julep.start_link(MyApp.Ticker, url: "wss://example.com/ws", proxy: proxy)
-```
-
-Plaintext `ws://` URLs cannot be proxied, since Mint only tunnels TLS
-connections through `CONNECT`.
-
-## Telemetry
-
-See `Julep.Telemetry` for the events and their measurements and metadata.
+  * `Julep` - the lifecycle, the callbacks and every option.
+  * `Julep.Proxy` - connecting through a proxy, and finding one in the
+    environment.
+  * `Julep.Relay` - a ready-made client that relays frames to another process.
+  * `Julep.Telemetry` - the events and what they measure.
 
 ## License
 
