@@ -19,7 +19,7 @@ Julep is not released yet, and its API may change before 0.1.0.
 
 ## Installation
 
-Requires Elixir 1.18 or later. Tested on OTP 27 and 29.
+Requires Elixir 1.17 or later. Tested on OTP 27 to 29.
 
 ```elixir
 def deps do
