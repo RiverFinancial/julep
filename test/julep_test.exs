@@ -231,6 +231,17 @@ defmodule JulepTest do
       refute Map.has_key?(upgrade_headers, "x-proxy-trace")
     end
 
+    test "fails every attempt to proxy a ws:// URL without contacting the proxy" do
+      start_client(
+        url: ws_url(TestServer.free_port()),
+        proxy: proxy("http://127.0.0.1:#{TestProxy.start(self())}"),
+        on_disconnect: {:stop, :normal}
+      )
+
+      assert_receive {:disconnected, {:tunnel_error, :plaintext_not_supported}}
+      refute_received {:proxy_connect, _host_port, _headers}
+    end
+
     test "reports a refused CONNECT as tunnel_failed" do
       proxy = proxy("http://127.0.0.1:#{TestProxy.start(self(), {:reject, 407})}")
 

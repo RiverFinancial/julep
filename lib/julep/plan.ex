@@ -34,17 +34,10 @@ defmodule Julep.Plan do
   @spec new(keyword()) :: t()
   def new(opts) do
     {:ok, endpoint} = Endpoint.new(Keyword.fetch!(opts, :url))
-    proxy = Keyword.get(opts, :proxy)
-
-    # Mint's public API only tunnels TLS destinations through CONNECT; plaintext
-    # ones would be forward-proxied, which does not carry a WebSocket upgrade.
-    if proxy != nil and endpoint.scheme == :ws do
-      raise ArgumentError, "a :proxy can only tunnel wss:// URLs"
-    end
 
     %__MODULE__{
       endpoint: endpoint,
-      proxy: proxy,
+      proxy: Keyword.get(opts, :proxy),
       send_timeout: Keyword.get(opts, :send_timeout, @default_send_timeout),
       tls_opts: Keyword.get(opts, :tls_opts, []),
       subprotocols: Keyword.get(opts, :subprotocols, [])
@@ -54,11 +47,18 @@ defmodule Julep.Plan do
   @spec tunnelled?(t()) :: boolean()
   def tunnelled?(%__MODULE__{proxy: proxy}), do: proxy != nil
 
-  @spec dial(t(), timeout :: non_neg_integer(), connect_headers :: headers()) :: dial()
+  @spec dial(t(), timeout :: non_neg_integer(), connect_headers :: headers()) ::
+          {:ok, dial()} | {:error, term()}
   def dial(%__MODULE__{proxy: nil, endpoint: endpoint} = plan, timeout, _connect_headers) do
-    {@ws_to_http[endpoint.scheme], endpoint.host, endpoint.port,
-     [protocols: [:http1], transport_opts: socket_opts(plan, timeout) ++ origin_tls_opts(plan)]}
+    {:ok,
+     {@ws_to_http[endpoint.scheme], endpoint.host, endpoint.port,
+      [protocols: [:http1], transport_opts: socket_opts(plan, timeout) ++ origin_tls_opts(plan)]}}
   end
+
+  # Mint's public API only tunnels TLS destinations through CONNECT; plaintext
+  # ones would be forward-proxied, which does not carry a WebSocket upgrade.
+  def dial(%__MODULE__{proxy: %Proxy{}, endpoint: %Endpoint{scheme: :ws}}, _timeout, _headers),
+    do: {:error, {:tunnel_error, :plaintext_not_supported}}
 
   def dial(%__MODULE__{proxy: %Proxy{} = proxy, endpoint: endpoint} = plan, timeout, headers) do
     proxy_leg =
@@ -68,13 +68,14 @@ defmodule Julep.Plan do
          transport_opts: socket_opts(plan, timeout) ++ proxy_tls_opts(proxy)
        ]}
 
-    {@ws_to_http[endpoint.scheme], endpoint.host, endpoint.port,
-     [
-       protocols: [:http1],
-       transport_opts: socket_opts(plan, timeout) ++ origin_tls_opts(plan),
-       proxy: proxy_leg,
-       proxy_headers: auth_headers(proxy) ++ headers
-     ]}
+    {:ok,
+     {@ws_to_http[endpoint.scheme], endpoint.host, endpoint.port,
+      [
+        protocols: [:http1],
+        transport_opts: socket_opts(plan, timeout) ++ origin_tls_opts(plan),
+        proxy: proxy_leg,
+        proxy_headers: auth_headers(proxy) ++ headers
+      ]}}
   end
 
   @spec upgrade(t(), Request.t()) :: upgrade()

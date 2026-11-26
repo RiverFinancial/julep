@@ -18,12 +18,6 @@ defmodule Julep.PlanTest do
 
       refute Exception.message(error) =~ "secret"
     end
-
-    test "rejects a proxy for a ws:// URL" do
-      assert_raise ArgumentError, ~r/wss/, fn ->
-        Plan.new(url: "ws://origin/ws", proxy: proxy())
-      end
-    end
   end
 
   describe "dial/3 without a proxy" do
@@ -31,7 +25,7 @@ defmodule Julep.PlanTest do
       plan =
         Plan.new(url: "wss://origin/ws", tls_opts: [verify: :verify_none], send_timeout: 7_000)
 
-      assert {:https, "origin", 443, opts} = Plan.dial(plan, @timeout, [])
+      assert {:ok, {:https, "origin", 443, opts}} = Plan.dial(plan, @timeout, [])
       assert opts[:protocols] == [:http1]
 
       assert opts[:transport_opts] == [
@@ -45,7 +39,7 @@ defmodule Julep.PlanTest do
     test "dials a ws:// origin in plaintext without TLS options" do
       plan = Plan.new(url: "ws://origin/ws", tls_opts: [verify: :verify_none])
 
-      assert {:http, "origin", 80, opts} = Plan.dial(plan, @timeout, [])
+      assert {:ok, {:http, "origin", 80, opts}} = Plan.dial(plan, @timeout, [])
       refute Keyword.has_key?(opts[:transport_opts], :verify)
     end
   end
@@ -55,7 +49,7 @@ defmodule Julep.PlanTest do
       plan =
         Plan.new(url: "wss://origin/ws", proxy: proxy(), tls_opts: [cacertfile: "origin.pem"])
 
-      assert {:https, "origin", 443, opts} = Plan.dial(plan, @timeout, [])
+      assert {:ok, {:https, "origin", 443, opts}} = Plan.dial(plan, @timeout, [])
       assert opts[:transport_opts][:cacertfile] == "origin.pem"
 
       assert {:http, "squid", 3128, proxy_opts} = opts[:proxy]
@@ -68,7 +62,7 @@ defmodule Julep.PlanTest do
       proxy = proxy(scheme: :https, port: 8443, tls_opts: [cacertfile: "proxy.pem"])
       plan = Plan.new(url: "wss://origin/ws", proxy: proxy, tls_opts: [cacertfile: "origin.pem"])
 
-      assert {:https, "origin", 443, opts} = Plan.dial(plan, @timeout, [])
+      assert {:ok, {:https, "origin", 443, opts}} = Plan.dial(plan, @timeout, [])
       assert {:https, "squid", 8443, proxy_opts} = opts[:proxy]
       assert proxy_opts[:transport_opts][:cacertfile] == "proxy.pem"
       assert opts[:transport_opts][:cacertfile] == "origin.pem"
@@ -77,7 +71,7 @@ defmodule Julep.PlanTest do
     test "ignores TLS options on an http proxy" do
       plan = Plan.new(url: "wss://origin/ws", proxy: proxy(tls_opts: [cacertfile: "proxy.pem"]))
 
-      assert {_scheme, _host, _port, opts} = Plan.dial(plan, @timeout, [])
+      assert {:ok, {_scheme, _host, _port, opts}} = Plan.dial(plan, @timeout, [])
       assert {:http, _host, _port, proxy_opts} = opts[:proxy]
       refute Keyword.has_key?(proxy_opts[:transport_opts], :cacertfile)
     end
@@ -85,12 +79,20 @@ defmodule Julep.PlanTest do
     test "sends proxy credentials ahead of the client's CONNECT headers" do
       plan = Plan.new(url: "wss://origin/ws", proxy: proxy(auth: {"user", "p@ss"}))
 
-      assert {_scheme, _host, _port, opts} = Plan.dial(plan, @timeout, [{"x-trace", "1"}])
+      assert {:ok, {_scheme, _host, _port, opts}} = Plan.dial(plan, @timeout, [{"x-trace", "1"}])
 
       assert opts[:proxy_headers] == [
                {"proxy-authorization", "Basic " <> Base.encode64("user:p@ss")},
                {"x-trace", "1"}
              ]
+    end
+  end
+
+  describe "dial/3 for a ws:// origin behind a proxy" do
+    test "fails, since only wss:// origins can be tunnelled" do
+      plan = Plan.new(url: "ws://origin/ws", proxy: proxy())
+
+      assert {:error, {:tunnel_error, :plaintext_not_supported}} = Plan.dial(plan, @timeout, [])
     end
   end
 

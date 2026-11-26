@@ -8,10 +8,16 @@ defmodule Julep.Dialer do
   @type t :: {pid(), reference()}
   @type result :: {:ok, Mint.HTTP.t()} | {:error, term()}
 
-  @spec start(Julep.Plan.dial(), timeout :: non_neg_integer()) :: t()
-  def start(dial, timeout) do
+  @spec start({:ok, Julep.Plan.dial()} | {:error, term()}, timeout :: non_neg_integer()) :: t()
+  def start({:ok, dial}, timeout) do
     client = self()
     spawn_monitor(fn -> run(dial, timeout, client) end)
+  end
+
+  # A plan that cannot be dialed fails like any other attempt.
+  def start({:error, reason}, _timeout) do
+    client = self()
+    spawn_monitor(fn -> send(client, {__MODULE__, self(), {:error, reason}}) end)
   end
 
   # Demonitors only. The helper is never killed, since it may already own the
