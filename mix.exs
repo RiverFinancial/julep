@@ -32,6 +32,8 @@ defmodule Julep.MixProject do
 
   defp deps do
     [
+      {:mint, "~> 1.11"},
+      {:mint_web_socket, "~> 1.0"},
       {:bandit, "~> 1.15", only: :test},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},

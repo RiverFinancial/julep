@@ -1,0 +1,74 @@
+defmodule Julep.TestClient do
+  @moduledoc false
+  # A Julep client that reports its lifecycle to a test process.
+  #
+  # Its :arg is a keyword list:
+  #   :test          - the pid to report to (required)
+  #   :on_disconnect - :reconnect (default) or {:stop, reason}
+  #   :header        - {name, value} to add to the upgrade request, or
+  #                    {:fresh, name} for a new value on every attempt
+
+  use Julep
+
+  @impl Julep
+  def init(opts) do
+    {:ok,
+     %{
+       test: Keyword.fetch!(opts, :test),
+       on_disconnect: Keyword.get(opts, :on_disconnect, :reconnect),
+       header: Keyword.get(opts, :header),
+       connects: 0
+     }}
+  end
+
+  @impl Julep
+  def handle_connect(state) do
+    state = %{state | connects: state.connects + 1}
+    send(state.test, {:connected, state.connects})
+    {:noreply, state}
+  end
+
+  @impl Julep
+  def handle_frame({type, payload}, state) do
+    send(state.test, {:frame, type, payload})
+    {:noreply, state}
+  end
+
+  @impl Julep
+  def handle_disconnect(reason, state) do
+    send(state.test, {:disconnected, reason})
+
+    case state.on_disconnect do
+      :reconnect -> {:reconnect, state}
+      {:stop, stop_reason} -> {:stop, stop_reason, state}
+    end
+  end
+
+  @impl Julep
+  def handle_call({:send, frames}, _from, state), do: {:reply, :sent, state, {:send, frames}}
+
+  @impl Julep
+  def handle_cast({:send, frames}, state), do: {:noreply, state, {:send, frames}}
+  def handle_cast({:stop, reason}, state), do: {:stop, reason, state}
+
+  @impl Julep
+  def handle_info(message, state) do
+    send(state.test, {:info, message})
+    {:noreply, state}
+  end
+
+  @impl Julep
+  def terminate(reason, state), do: send(state.test, {:terminated, reason})
+
+  @impl Julep
+  def prepare(:upgrade, request, %{header: {:fresh, name}} = state) do
+    value = Integer.to_string(System.unique_integer([:positive]))
+    send(state.test, {:upgrade_prepared, name, value})
+    %{request | headers: [{name, value} | request.headers]}
+  end
+
+  def prepare(:upgrade, request, %{header: {name, value}}),
+    do: %{request | headers: [{name, value} | request.headers]}
+
+  def prepare(_stage, request, _state), do: request
+end

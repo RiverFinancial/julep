@@ -1,0 +1,230 @@
+defmodule Julep.Server do
+  @moduledoc false
+  # The process behind every Julep client. It routes socket traffic, dial
+  # results and timers, and decides what each event means in the current phase.
+  # Dialer and Session do the I/O; Handler runs the callbacks.
+
+  use GenServer
+
+  import Julep.Phase, only: [is_connecting: 1, is_upgraded: 1]
+
+  require Mint.HTTP
+
+  alias Julep.Dialer
+  alias Julep.Handler
+  alias Julep.NotConnectedError
+  alias Julep.Phase
+  alias Julep.Plan
+  alias Julep.Policy
+  alias Julep.Session
+  alias Julep.Timers
+
+  defmodule State do
+    @moduledoc false
+
+    @enforce_keys [:handler, :plan, :policy]
+    defstruct [
+      :handler,
+      :plan,
+      :policy,
+      :dial,
+      :session,
+      phase: :initial,
+      timers: %{},
+      attempt: 0
+    ]
+
+    @type t :: %__MODULE__{
+            handler: Julep.Handler.t(),
+            plan: Julep.Plan.t(),
+            policy: Julep.Policy.t(),
+            dial: Julep.Dialer.t() | nil,
+            session: Julep.Session.t() | nil,
+            phase: Julep.Phase.t(),
+            timers: Julep.Timers.t(),
+            attempt: non_neg_integer()
+          }
+  end
+
+  @impl GenServer
+  def init({module, arg, plan, policy}) do
+    state = %State{handler: Handler.init(module, arg), plan: plan, policy: policy}
+    {:ok, state, {:continue, :connect}}
+  end
+
+  @impl GenServer
+  def handle_continue(:connect, state), do: connect(state)
+
+  @impl GenServer
+  def handle_info(message, %State{session: %Session{conn: conn}} = state)
+      when Mint.HTTP.is_connection_message(conn, message) do
+    case Session.stream(state.session, message) do
+      {:ok, session, events} -> handle_events(events, %{state | session: session})
+      {:error, session, reason} -> disconnect(reason, %{state | session: session})
+    end
+  end
+
+  def handle_info({Dialer, pid, result}, %State{dial: {pid, _ref} = dial} = state) do
+    state = %{state | dial: Dialer.cancel(dial)}
+
+    with {:ok, conn} <- result,
+         {:ok, session} <- Session.upgrade(conn, upgrade_args(state)) do
+      {:noreply, transition(%{state | session: session}, :upgrading)}
+    else
+      {:error, reason} -> disconnect(reason, state)
+    end
+  end
+
+  def handle_info({Dialer, _pid, result}, state) do
+    Dialer.discard(result)
+    {:noreply, state}
+  end
+
+  def handle_info({:DOWN, ref, :process, pid, reason}, %State{dial: {pid, ref}} = state),
+    do: disconnect({:open_error, reason}, %{state | dial: nil})
+
+  def handle_info({Timers, :connect}, %State{phase: phase} = state) when is_connecting(phase),
+    do: disconnect(:connect_timeout, state)
+
+  def handle_info({Timers, :reconnect}, %State{phase: :reconnecting} = state), do: connect(state)
+
+  def handle_info({Timers, _name}, state), do: {:noreply, state}
+
+  # Late traffic from a socket this client has already closed.
+  def handle_info({tag, _socket, _data}, state)
+      when tag in [:tcp, :ssl, :tcp_error, :ssl_error],
+      do: {:noreply, state}
+
+  def handle_info({tag, _socket}, state) when tag in [:tcp_closed, :ssl_closed],
+    do: {:noreply, state}
+
+  def handle_info(message, state),
+    do: apply_handler(state, Handler.handle_info(state.handler, message))
+
+  @impl GenServer
+  def handle_call(request, from, state) do
+    {handler, reply, action} = Handler.handle_call(state.handler, request, from)
+
+    case {reply, apply_handler(state, {handler, action})} do
+      {{:reply, reply}, {:noreply, state}} -> {:reply, reply, state}
+      {{:reply, reply}, {:stop, reason, state}} -> {:stop, reason, reply, state}
+      {:noreply, result} -> result
+    end
+  end
+
+  @impl GenServer
+  def handle_cast(request, state),
+    do: apply_handler(state, Handler.handle_cast(state.handler, request))
+
+  @impl GenServer
+  def terminate(reason, state) do
+    Handler.terminate(state.handler, reason)
+    Session.close(state.session)
+  end
+
+  defp connect(state) do
+    timeout = state.policy.connect_timeout
+    dial = Dialer.start(Plan.dial(state.plan, timeout, []), timeout)
+    {:noreply, %{state | dial: dial} |> arm(:connect, timeout) |> transition(:connecting)}
+  end
+
+  defp upgrade_args(state) do
+    request = Handler.prepare(state.handler, :upgrade, Plan.upgrade_request(state.plan))
+    Plan.upgrade(state.plan, request)
+  end
+
+  defp handle_events(events, state) do
+    Enum.reduce_while(events, {:noreply, state}, fn event, {:noreply, state} ->
+      case handle_event(event, state) do
+        {:noreply, %State{phase: phase} = state} when is_upgraded(phase) ->
+          {:cont, {:noreply, state}}
+
+        result ->
+          {:halt, result}
+      end
+    end)
+  end
+
+  defp handle_event(:upgraded, %State{phase: :upgrading} = state) do
+    state = state |> transition(:connected) |> disarm(:connect) |> Map.put(:attempt, 0)
+    apply_handler(state, Handler.handle_connect(state.handler))
+  end
+
+  defp handle_event({:frame, {type, _payload} = frame}, %State{phase: :connected} = state)
+       when type in [:text, :binary],
+       do: apply_handler(state, Handler.handle_frame(state.handler, frame))
+
+  defp handle_event({:frame, {:ping, payload}}, %State{phase: :connected} = state),
+    do: send_frames([{:pong, payload}], state)
+
+  # RFC 6455 owes the server an answering close.
+  defp handle_event({:frame, {:close, _code, _reason}}, %State{phase: :connected} = state),
+    do: disconnect(:remote_close, send_control(:close, state))
+
+  defp handle_event({:frame, _frame}, state), do: {:noreply, state}
+
+  defp handle_event({:error, reason}, state), do: disconnect(reason, state)
+
+  defp apply_handler(state, {handler, action}) do
+    state = %{state | handler: handler}
+
+    case action do
+      :none -> {:noreply, state}
+      {:send, frames} -> send_frames(frames, state)
+      {:stop, reason} -> {:stop, reason, state}
+    end
+  end
+
+  defp send_frames([], state), do: {:noreply, state}
+
+  defp send_frames([frame | frames], %State{phase: :connected} = state) do
+    case Session.send_frame(state.session, frame) do
+      {:ok, session} -> send_frames(frames, %{state | session: session})
+      {:error, session, reason} -> disconnect(reason, %{state | session: session})
+    end
+  end
+
+  defp send_frames(_frames, state),
+    do: raise(NotConnectedError, module: state.handler.module, phase: state.phase)
+
+  # Best effort: the peer may already be gone, and the disconnect that follows
+  # does not depend on the write.
+  defp send_control(frame, state) do
+    case Session.send_frame(state.session, frame) do
+      {:ok, session} -> %{state | session: session}
+      {:error, session, _reason} -> %{state | session: session}
+    end
+  end
+
+  defp disconnect(reason, state) do
+    Session.close(state.session)
+
+    state = %{
+      state
+      | dial: Dialer.cancel(state.dial),
+        session: nil,
+        timers: Timers.disarm(state.timers),
+        attempt: state.attempt + 1
+    }
+
+    case Handler.handle_disconnect(state.handler, reason) do
+      {handler, :reconnect} ->
+        delay = Policy.reconnect_delay(state.policy, state.attempt)
+        state = %{state | handler: handler} |> transition(:reconnecting) |> arm(:reconnect, delay)
+        {:noreply, state}
+
+      {handler, {:stop, stop_reason}} ->
+        {:stop, stop_reason, transition(%{state | handler: handler}, :closed)}
+    end
+  end
+
+  defp transition(%State{phase: from} = state, to) do
+    if not Phase.legal?(from, to),
+      do: raise("illegal transition from #{inspect(from)} to #{inspect(to)}")
+
+    %{state | phase: to}
+  end
+
+  defp arm(state, name, time), do: %{state | timers: Timers.arm(state.timers, name, time)}
+  defp disarm(state, name), do: %{state | timers: Timers.disarm(state.timers, name)}
+end

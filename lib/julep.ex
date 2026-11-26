@@ -55,6 +55,8 @@ defmodule Julep do
   backoff delay, or `{:stop, reason, state}`.
   """
 
+  alias Julep.Plan
+  alias Julep.Policy
   alias Julep.Request
 
   @typedoc """
@@ -119,6 +121,19 @@ defmodule Julep do
 
   Return `{:reconnect, state}` to try again after the backoff delay, or
   `{:stop, reason, state}` to stop the client.
+
+  `reason` is one of:
+
+    * `:connect_timeout` - the attempt took longer than `:connect_timeout`.
+    * `:remote_close` - the server closed the WebSocket.
+    * `{:open_error, reason}` - the dial failed, for example with
+      `:econnrefused` or a TLS alert.
+    * `{:upgrade_failed, status}` - the server answered the upgrade with an
+      HTTP status other than 101.
+    * `{:upgrade_error, reason}` - the upgrade failed for another reason.
+    * `{:transport_error, reason}` - the socket failed or closed, or a write
+      blocked for longer than `:send_timeout`.
+    * `{:ws_error, reason}` - the server sent a frame a client must reject.
   """
   @callback handle_disconnect(reason :: term(), state :: term()) ::
               {:reconnect, state :: term()} | {:stop, reason :: term(), state :: term()}
@@ -166,9 +181,61 @@ defmodule Julep do
                       terminate: 2,
                       prepare: 3
 
+  @type option ::
+          {:url, String.t()}
+          | {:arg, term()}
+          | {:name, GenServer.name()}
+          | {:tls_opts, keyword()}
+          | {:subprotocols, [String.t()]}
+          | {:connect_timeout, pos_integer()}
+          | {:send_timeout, pos_integer()}
+          | {:backoff, (attempt :: pos_integer() -> non_neg_integer())}
+
+  @options [:url, :arg, :tls_opts, :subprotocols, :connect_timeout, :send_timeout, :backoff]
+
+  @doc """
+  Starts a client process linked to the caller.
+
+  Returns as soon as the process has started. The first connection attempt runs
+  in the background, and `c:handle_connect/1` runs when it succeeds. An invalid
+  option raises `ArgumentError` in the caller.
+
+  ## Options
+
+    * `:url` - the `ws://` or `wss://` URL to connect to. Required.
+    * `:arg` - passed to `c:init/1`. Defaults to `nil`.
+    * `:name` - registers the process, as for `GenServer.start_link/3`.
+    * `:tls_opts` - TLS options for a `wss://` server, merged over Mint's
+      defaults, which verify the server against the system trust store.
+    * `:subprotocols` - WebSocket subprotocols to request, most preferred first.
+    * `:connect_timeout` - how long a connection attempt may take, from the
+      dial to the end of the upgrade, in milliseconds. Defaults to 30 seconds.
+    * `:send_timeout` - how long a single socket write may block before the
+      connection is treated as broken, in milliseconds. Defaults to 10 seconds.
+    * `:backoff` - a function from the attempt number, starting at 1, to the
+      delay before reconnecting in milliseconds. Defaults to doubling from one
+      second up to 30 seconds.
+  """
+  @spec start_link(module(), [option()]) :: GenServer.on_start()
+  def start_link(module, opts) when is_atom(module) and is_list(opts) do
+    {name, opts} = Keyword.pop(opts, :name)
+    opts = Keyword.validate!(opts, @options)
+    init = {module, Keyword.get(opts, :arg), Plan.new(opts), Policy.new(opts)}
+    GenServer.start_link(Julep.Server, init, if(name, do: [name: name], else: []))
+  end
+
   defmacro __using__(_opts) do
     quote do
       @behaviour Julep
+
+      @doc """
+      Returns a specification to start this module under a supervisor.
+
+      See `Supervisor`.
+      """
+      def child_spec(arg) do
+        %{id: __MODULE__, start: {__MODULE__, :start_link, [arg]}}
+      end
 
       @impl Julep
       def handle_connect(state), do: {:noreply, state}
@@ -188,7 +255,8 @@ defmodule Julep do
       @impl Julep
       def prepare(_stage, request, _state), do: request
 
-      defoverridable handle_connect: 1,
+      defoverridable child_spec: 1,
+                     handle_connect: 1,
                      handle_call: 3,
                      handle_cast: 2,
                      handle_info: 2,

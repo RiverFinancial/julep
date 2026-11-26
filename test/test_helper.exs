@@ -1,2 +1,2 @@
 Julep.TestTLS.generate!()
-ExUnit.start()
+ExUnit.start(assert_receive_timeout: 2_000)

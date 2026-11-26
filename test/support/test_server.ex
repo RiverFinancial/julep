@@ -18,19 +18,12 @@ defmodule Julep.TestServer do
   import ExUnit.Callbacks, only: [start_supervised!: 1]
 
   @spec start(pid(), term()) :: :inet.port_number()
-  def start(test, mode \\ :echo), do: listen(test, mode, [])
+  def start(test, mode \\ :echo), do: listen(test, mode, :http, [])
 
   @spec start_tls(pid(), term()) :: {:inet.port_number(), [:public_key.der_encoded()]}
   def start_tls(test, mode \\ :echo) do
     {server_opts, cacerts} = Julep.TestTLS.origin()
-
-    port =
-      listen(test, mode,
-        scheme: :https,
-        thousand_island_options: [transport_options: server_opts]
-      )
-
-    {port, cacerts}
+    {listen(test, mode, :https, server_opts), cacerts}
   end
 
   @spec free_port() :: :inet.port_number()
@@ -41,14 +34,17 @@ defmodule Julep.TestServer do
     port
   end
 
-  defp listen(test, mode, opts) do
-    opts =
-      [
-        plug: {Julep.TestServer.Router, %{test: test, mode: mode}},
-        ip: :loopback,
-        port: 0,
-        startup_log: false
-      ] ++ opts
+  # A zero shutdown timeout stops the server at once, even with a handler parked
+  # mid-request, rather than waiting 15 seconds for it to drain.
+  defp listen(test, mode, scheme, transport_options) do
+    opts = [
+      plug: {Julep.TestServer.Router, %{test: test, mode: mode}},
+      scheme: scheme,
+      ip: :loopback,
+      port: 0,
+      startup_log: false,
+      thousand_island_options: [shutdown_timeout: 0, transport_options: transport_options]
+    ]
 
     pid = start_supervised!(Supervisor.child_spec({Bandit, opts}, id: make_ref()))
     {:ok, {_address, port}} = ThousandIsland.listener_info(pid)
