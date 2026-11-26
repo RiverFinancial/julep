@@ -253,7 +253,7 @@ defmodule Julep do
   """
   @spec start_link(module(), [option()]) :: GenServer.on_start()
   def start_link(module, opts) when is_atom(module) and is_list(opts) do
-    {result, _policy} = start(module, opts, nil)
+    {result, _policy} = start(module, opts, true)
     result
   end
 
@@ -276,7 +276,7 @@ defmodule Julep do
   def connect(module, opts) when is_atom(module) and is_list(opts) do
     {timeout, opts} = Keyword.pop(opts, :timeout)
 
-    case start(module, opts, self()) do
+    case start(module, opts, false) do
       {{:ok, pid}, policy} ->
         await_first_connection(pid, timeout || policy.connect_timeout + :timer.seconds(5))
 
@@ -300,22 +300,25 @@ defmodule Julep do
   The default timeout is five seconds beyond the default `:connect_timeout`.
   """
   @spec wait_until_connected(GenServer.server(), timeout()) :: :ok | {:error, term()}
-  def wait_until_connected(server, timeout \\ :timer.seconds(35)) do
-    GenServer.call(server, {Julep.Server, :await}, timeout)
+  def wait_until_connected(server, timeout \\ :timer.seconds(35)),
+    do: call(server, :await, timeout)
+
+  defp call(server, request, timeout) do
+    GenServer.call(server, {Julep.Server, request}, timeout)
   catch
     :exit, {reason, {GenServer, :call, _args}} -> {:error, reason}
   end
 
-  defp start(module, opts, starter) do
+  defp start(module, opts, autoconnect?) do
     {name, opts} = Keyword.pop(opts, :name)
     opts = Keyword.validate!(opts, @options)
     policy = Policy.new(opts)
-    init = {module, Keyword.get(opts, :arg), Plan.new(opts), policy, starter}
+    init = {module, Keyword.get(opts, :arg), Plan.new(opts), policy, autoconnect?}
     {GenServer.start_link(Julep.Server, init, if(name, do: [name: name], else: [])), policy}
   end
 
   defp await_first_connection(pid, timeout) do
-    case wait_until_connected(pid, timeout) do
+    case call(pid, :connect, timeout) do
       :ok ->
         {:ok, pid}
 
@@ -323,7 +326,7 @@ defmodule Julep do
         try do
           GenServer.stop(pid, :normal)
         catch
-          # The client may already be stopping, having answered with a held failure.
+          # The client may already have stopped, having answered with its failure.
           :exit, _reason -> :ok
         end
 

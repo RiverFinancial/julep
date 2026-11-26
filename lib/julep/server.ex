@@ -22,10 +22,6 @@ defmodule Julep.Server do
   alias Julep.Timers
   alias Julep.Waiters
 
-  # How long a held first-attempt failure waits for the starter's call, which
-  # Julep.connect/2 makes straight after starting the client.
-  @hold_timeout :timer.seconds(5)
-
   defmodule State do
     @moduledoc false
 
@@ -40,7 +36,7 @@ defmodule Julep.Server do
       :since,
       phase: :initial,
       timers: %{},
-      waiters: %Julep.Waiters{},
+      waiters: [],
       attempt: 0,
       failures: 0
     ]
@@ -62,16 +58,19 @@ defmodule Julep.Server do
   end
 
   @impl GenServer
-  def init({module, arg, plan, policy, starter}) do
+  def init({module, arg, plan, policy, autoconnect?}) do
     state = %State{
       handler: Handler.init(module, arg),
       plan: plan,
       policy: policy,
-      metadata: %{module: module, url: Endpoint.url_without_query(plan.endpoint)},
-      waiters: Waiters.new(starter)
+      metadata: %{module: module, url: Endpoint.url_without_query(plan.endpoint)}
     }
 
-    {:ok, state, {:continue, :connect}}
+    if autoconnect? do
+      {:ok, state, {:continue, :connect}}
+    else
+      {:ok, state}
+    end
   end
 
   @impl GenServer
@@ -105,14 +104,6 @@ defmodule Julep.Server do
   def handle_info({:DOWN, ref, :process, pid, reason}, %State{dial: {pid, ref}} = state),
     do: disconnect({:open_error, reason}, %{state | dial: nil})
 
-  # The starter died before collecting a held failure, so stop with the
-  # handler's reason after all.
-  def handle_info(
-        {:DOWN, ref, :process, _pid, _reason},
-        %State{waiters: %Waiters{monitor: ref, held: {reason, _}}} = state
-      ),
-      do: {:stop, reason, state}
-
   def handle_info({Timers, :connect}, %State{phase: phase} = state) when is_connecting(phase),
     do: disconnect(:connect_timeout, state)
 
@@ -126,9 +117,6 @@ defmodule Julep.Server do
 
   def handle_info({Timers, :close}, %State{phase: :closing} = state),
     do: disconnect(:close_timeout, state)
-
-  def handle_info({Timers, :hold}, %State{waiters: %Waiters{held: {reason, _}}} = state),
-    do: {:stop, reason, state}
 
   # Disarming cannot recall a timer message that is already in the mailbox, so
   # one can arrive in a phase it no longer applies to.
@@ -150,8 +138,14 @@ defmodule Julep.Server do
     case Waiters.await(state.waiters, from, state.phase) do
       {:reply, reply, waiters} -> {:reply, reply, %{state | waiters: waiters}}
       {:noreply, waiters} -> {:noreply, %{state | waiters: waiters}}
-      {:stop, reason, reply, waiters} -> {:stop, reason, reply, %{state | waiters: waiters}}
     end
+  end
+
+  # Julep.connect/2 starts the client without connecting and then makes this
+  # call, so its caller is already waiting when the first attempt begins.
+  def handle_call({__MODULE__, :connect}, from, %State{phase: :initial} = state) do
+    {:noreply, waiters} = Waiters.await(state.waiters, from, :initial)
+    connect(%{state | waiters: waiters})
   end
 
   def handle_call(request, from, state) do
@@ -395,14 +389,8 @@ defmodule Julep.Server do
   # If a caller is waiting on this attempt, reply with the failure, and stop
   # with :normal so a linked caller is not killed before it reads it.
   defp stop(state, stop_reason, reason) do
-    case Waiters.stop(state.waiters, stop_reason, reason) do
-      {:stop, final_reason, waiters} ->
-        {:stop, final_reason, transition(%{state | waiters: waiters}, :closed)}
-
-      {:hold, waiters} ->
-        state = %{state | waiters: waiters} |> transition(:closed) |> arm(:hold, @hold_timeout)
-        {:noreply, state}
-    end
+    {final_reason, waiters} = Waiters.stop(state.waiters, stop_reason, reason)
+    {:stop, final_reason, transition(%{state | waiters: waiters}, :closed)}
   end
 
   defp transition(%State{phase: from} = state, to),

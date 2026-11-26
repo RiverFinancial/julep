@@ -4,7 +4,7 @@ defmodule Julep.Timers do
   # the process that armed it. We tag with the module to keep timer messages
   # distinct from the handler's own messages.
 
-  @type name :: :connect | :idle | :reconnect | :keepalive | :close | :hold
+  @type name :: :connect | :idle | :reconnect | :keepalive | :close
   @type t :: %{optional(name()) => reference()}
 
   @spec arm(t(), name(), non_neg_integer() | nil) :: t()

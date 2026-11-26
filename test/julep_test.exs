@@ -4,6 +4,8 @@ defmodule JulepTest do
   import ExUnit.CaptureLog
 
   alias Julep.NotConnectedError
+  alias Julep.Plan
+  alias Julep.Policy
   alias Julep.Proxy
   alias Julep.TestClient
   alias Julep.TestProxy
@@ -563,6 +565,26 @@ defmodule JulepTest do
                Julep.connect(TestClient, client_opts(url: url, name: name))
 
       assert_stopped(name)
+    end
+
+    test "does not start the first attempt until its caller is waiting" do
+      url = ws_url(TestServer.free_port())
+      opts = client_opts(url: url, backoff: fn _failures -> :timer.minutes(1) end)
+
+      # Julep.connect/2 starts the client like this and asks at once. The two
+      # steps are taken apart here, to show that a caller who is slow to ask
+      # still gets the first attempt's own failure.
+      {:ok, client} =
+        GenServer.start_link(
+          Julep.Server,
+          {TestClient, opts[:arg], Plan.new(opts), Policy.new(opts), false}
+        )
+
+      on_exit(fn -> stop(client) end)
+      refute_receive {:disconnected, _reason}, 50
+
+      assert {:error, {:open_error, :econnrefused}} =
+               GenServer.call(client, {Julep.Server, :connect})
     end
   end
 
