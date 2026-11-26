@@ -14,6 +14,7 @@ defmodule Julep.MixProject do
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       aliases: aliases(),
+      test_coverage: [ignore_modules: [~r/^Julep\.Test/], summary: [threshold: 90]],
       dialyzer: [plt_core_path: "priv/plts", plt_local_path: "priv/plts"],
       name: "Julep",
       description: "WebSocket clients built on Mint 🌱",
