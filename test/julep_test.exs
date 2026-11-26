@@ -184,6 +184,95 @@ defmodule JulepTest do
     end
   end
 
+  describe "send/3" do
+    test "writes a frame and returns once it is written" do
+      client = start_client(url: ws_url(TestServer.start(self(), :echo)))
+      assert_receive {:connected, 1}
+
+      assert :ok == Julep.send(client, {:text, "hello"})
+
+      assert_receive {:frame, :text, "hello"}
+    end
+
+    test "writes a list of frames in order" do
+      client = start_client(url: ws_url(TestServer.start(self(), :echo)))
+      assert_receive {:connected, 1}
+
+      assert :ok == Julep.send(client, [{:text, "one"}, {:binary, ["t", "wo"]}])
+
+      assert_receive {:frame, :text, "one"}
+      assert_receive {:frame, :binary, "two"}
+    end
+
+    test "returns an error between attempts and leaves the client running" do
+      url = ws_url(TestServer.free_port())
+      client = start_client(url: url, backoff: fn _failures -> :timer.minutes(1) end)
+      assert_receive {:disconnected, {:open_error, :econnrefused}}
+
+      assert {:error, {:not_connected, :reconnecting}} == Julep.send(client, {:text, "hello"})
+      assert Process.alive?(client)
+    end
+
+    test "starts the closing handshake, after which nothing more can be sent" do
+      client = start_client(url: ws_url(TestRawServer.start(self())), close_timeout: 500)
+      assert_receive {:connected, 1}
+
+      assert :ok == Julep.send(client, :close)
+
+      assert_receive {:raw_frame, :close}
+      assert {:error, {:not_connected, :closing}} == Julep.send(client, {:text, "late"})
+      assert_receive {:disconnected, :close_timeout}
+    end
+
+    test "returns the failure of a write that blocks for longer than :send_timeout" do
+      client = start_stalled_client()
+
+      assert {:error, {:transport_error, :timeout}} == Julep.send(client, blocking_frames())
+      assert_receive {:disconnected, {:transport_error, :timeout}}
+    end
+
+    test "raises in the caller for a malformed frame and leaves the client running" do
+      client = start_client(url: ws_url(TestServer.start(self(), :echo)))
+      assert_receive {:connected, 1}
+
+      assert_raise FunctionClauseError, fn -> Julep.send(client, {:txt, "hello"}) end
+
+      assert :ok == Julep.send(client, {:text, "still here"})
+      assert_receive {:frame, :text, "still here"}
+    end
+  end
+
+  describe "cast/2" do
+    test "writes a frame without waiting" do
+      client = start_client(url: ws_url(TestServer.start(self(), :echo)))
+      assert_receive {:connected, 1}
+
+      assert :ok == Julep.cast(client, {:text, "hello"})
+
+      assert_receive {:frame, :text, "hello"}
+    end
+
+    test "disconnects when a write blocks for longer than :send_timeout" do
+      client = start_stalled_client()
+
+      assert :ok == Julep.cast(client, blocking_frames())
+
+      assert_receive {:disconnected, {:transport_error, :timeout}}
+    end
+
+    test "drops the frame between attempts and leaves the client running" do
+      url = ws_url(TestServer.free_port())
+      client = start_client(url: url, backoff: fn _failures -> :timer.minutes(1) end)
+      assert_receive {:disconnected, {:open_error, :econnrefused}}
+
+      assert :ok == Julep.cast(client, {:text, "hello"})
+
+      # The call is handled after the cast, so its answer shows the client
+      # survived it.
+      assert {:error, {:not_connected, :reconnecting}} == Julep.send(client, :ping)
+    end
+  end
+
   describe "proxies" do
     test "tunnels wss through an http proxy" do
       {origin, cacerts} = TestServer.start_tls(self(), :echo)
@@ -636,6 +725,22 @@ defmodule JulepTest do
     on_exit(fn -> stop(client) end)
     client
   end
+
+  # A client whose server has stopped reading, so a large enough write blocks.
+  defp start_stalled_client do
+    url = ws_url(TestRawServer.start(self()))
+    client = start_client(url: url, send_timeout: 100, on_disconnect: {:stop, :normal})
+    assert_receive {:raw_server, server}
+    assert_receive {:connected, 1}
+    send(server, :stall)
+    client
+  end
+
+  # A write only waits once the socket's queue is full. The first frame is more
+  # than the buffers on both sides hold, so it fills the queue and the second
+  # one waits.
+  defp blocking_frames,
+    do: [{:binary, :binary.copy(<<0>>, 32 * 1024 * 1024)}, {:text, "blocked"}]
 
   defp client_opts(opts) do
     {client_opts, opts} = Keyword.split(opts, [:on_disconnect, :header, :connect_header])

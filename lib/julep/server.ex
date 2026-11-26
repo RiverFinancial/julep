@@ -113,7 +113,7 @@ defmodule Julep.Server do
     do: disconnect(:idle_timeout, state)
 
   def handle_info({Timers, :keepalive}, %State{phase: :connected} = state),
-    do: send_frames([:ping], arm(state, :keepalive, state.policy.keepalive))
+    do: send_frames!([:ping], arm(state, :keepalive, state.policy.keepalive))
 
   def handle_info({Timers, :close}, %State{phase: :closing} = state),
     do: disconnect(:close_timeout, state)
@@ -148,6 +148,20 @@ defmodule Julep.Server do
     connect(%{state | waiters: waiters})
   end
 
+  def handle_call({__MODULE__, {:send, frames}}, from, state) do
+    case send_frames(frames, state) do
+      {:ok, state} ->
+        {:reply, :ok, state}
+
+      {:error, {:not_connected, _phase} = reason, state} ->
+        {:reply, {:error, reason}, state}
+
+      {:error, reason, state} ->
+        GenServer.reply(from, {:error, reason})
+        disconnect(reason, state)
+    end
+  end
+
   def handle_call(request, from, state) do
     {handler, reply, action} = Handler.handle_call(state.handler, request, from)
 
@@ -159,6 +173,14 @@ defmodule Julep.Server do
   end
 
   @impl GenServer
+  def handle_cast({__MODULE__, {:send, frames}}, state) do
+    case send_frames(frames, state) do
+      {:ok, state} -> {:noreply, state}
+      {:error, {:not_connected, _phase}, state} -> {:noreply, state}
+      {:error, reason, state} -> disconnect(reason, state)
+    end
+  end
+
   def handle_cast(request, state),
     do: apply_handler(state, Handler.handle_cast(state.handler, request))
 
@@ -271,7 +293,7 @@ defmodule Julep.Server do
        do: apply_handler(state, Handler.handle_frame(state.handler, frame))
 
   defp handle_event({:frame, {:ping, payload}}, %State{phase: :connected} = state),
-    do: send_frames([{:pong, payload}], state)
+    do: send_frames!([{:pong, payload}], state)
 
   # RFC 6455 owes the server an answering close.
   defp handle_event({:frame, {:close, _code, _reason}}, %State{phase: :connected} = state),
@@ -294,12 +316,29 @@ defmodule Julep.Server do
 
     case action do
       :none -> {:noreply, state}
-      {:send, frames} -> send_frames(frames, state)
+      {:send, frames} -> send_frames!(frames, state)
       {:stop, reason} -> {:stop, reason, state}
     end
   end
 
-  defp send_frames([], state), do: {:noreply, state}
+  # Raises when not connected. A failed write disconnects instead.
+  defp send_frames!(frames, state) do
+    case send_frames(frames, state) do
+      {:ok, state} ->
+        {:noreply, state}
+
+      {:error, {:not_connected, phase}, state} ->
+        # Crash instead of dropping the frames as this is nonsense.
+        raise NotConnectedError, module: state.handler.module, phase: phase
+
+      {:error, reason, state} ->
+        disconnect(reason, state)
+    end
+  end
+
+  # Writes frames in order and stops at the first that fails. What a failure
+  # means is left to the caller.
+  defp send_frames([], state), do: {:ok, state}
 
   defp send_frames([frame | frames], %State{phase: :connected} = state) do
     case Session.send_frame(state.session, frame) do
@@ -308,16 +347,15 @@ defmodule Julep.Server do
         send_frames(frames, track_if_closing(%{state | session: session}, frame))
 
       {:error, session, reason} ->
-        disconnect(reason, %{state | session: session})
+        {:error, reason, %{state | session: session}}
     end
   end
 
-  defp send_frames(_frames, state),
-    do: raise(NotConnectedError, module: state.handler.module, phase: state.phase)
+  defp send_frames(_frames, state), do: {:error, {:not_connected, state.phase}, state}
 
   # RFC 6455 forbids data frames after a sent close, so the client waits in
-  # :closing, where sends raise, until the server answers or :close_timeout
-  # passes.
+  # :closing, where nothing more is sent, until the server answers or
+  # :close_timeout passes.
   defp track_if_closing(state, :close), do: closing(state)
   defp track_if_closing(state, {:close, _reason}), do: closing(state)
   defp track_if_closing(state, {:close, _code, _reason}), do: closing(state)

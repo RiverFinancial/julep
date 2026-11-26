@@ -4,7 +4,8 @@ defmodule Julep.TestRawServer do
   # as ignoring a close frame or sending frames a client must reject. It answers
   # the upgrade by hand, appending `after_upgrade` to the same write, reports
   # {:raw_server, pid}, then reports {:raw_frame, opcode} for each frame the
-  # client sends and writes `bytes` on {:send, bytes}. It never answers anything.
+  # client sends, writes `bytes` on {:send, bytes} and stops reading on :stall.
+  # It never answers anything.
 
   import ExUnit.Callbacks, only: [start_supervised!: 1]
 
@@ -49,6 +50,9 @@ defmodule Julep.TestRawServer do
       {:send, bytes} ->
         :ok = :gen_tcp.send(socket, bytes)
         loop(socket, test)
+
+      :stall ->
+        Process.sleep(:infinity)
 
       {:tcp_closed, ^socket} ->
         :ok

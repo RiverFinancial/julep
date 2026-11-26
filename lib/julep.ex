@@ -351,6 +351,47 @@ defmodule Julep do
   def wait_until_connected(server, timeout \\ :timer.seconds(35)),
     do: call(server, :await, timeout)
 
+  @doc """
+  Sends a frame, or a list of frames in order, and waits until they are written.
+
+  Returns `:ok` once the frames are written to the socket. Returns
+  `{:error, {:not_connected, phase}}` if the WebSocket is not open, where
+  `phase` is a `t:phase/0`. If a write fails, returns `{:error, reason}` with a
+  `t:disconnect_reason/0`, and the client disconnects. Frames are written until
+  one fails, so the start of a list may already have been sent.
+
+  This is for other processes. A callback sends by returning
+  `{:send, frame_or_frames}`.
+  """
+  @spec send(GenServer.server(), frame() | [frame()], timeout()) ::
+          :ok | {:error, {:not_connected, phase()} | disconnect_reason()}
+  def send(client, frame_or_frames, timeout \\ 5_000),
+    do: GenServer.call(client, {Julep.Server, {:send, frames(frame_or_frames)}}, timeout)
+
+  @doc """
+  Sends a frame, or a list of frames in order, without waiting.
+
+  The frames are written if the WebSocket is open and dropped otherwise.
+
+  Returns `:ok` immediately.
+  """
+  @spec cast(GenServer.server(), frame() | [frame()]) :: :ok
+  def cast(client, frame_or_frames),
+    do: GenServer.cast(client, {Julep.Server, {:send, frames(frame_or_frames)}})
+
+  # Checks the frames in the caller, so a malformed one raises there and not in
+  # the client.
+  defp frames(frame_or_frames),
+    do: frame_or_frames |> List.wrap() |> Enum.map(&frame/1)
+
+  defp frame(frame) when frame in [:ping, :pong, :close], do: frame
+
+  defp frame({type, payload}) when type in [:text, :binary, :ping, :pong, :close],
+    do: {type, IO.iodata_to_binary(payload)}
+
+  defp frame({:close, code, reason}) when is_integer(code),
+    do: {:close, code, IO.iodata_to_binary(reason)}
+
   defp call(server, request, timeout) do
     GenServer.call(server, {Julep.Server, request}, timeout)
   catch
