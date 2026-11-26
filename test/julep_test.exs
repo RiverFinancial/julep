@@ -444,12 +444,92 @@ defmodule JulepTest do
     end
   end
 
+  describe "connect/2" do
+    test "returns the client once it is connected" do
+      port = TestServer.start(self(), :echo)
+
+      assert {:ok, client} = Julep.connect(TestClient, client_opts(url: ws_url(port)))
+
+      on_exit(fn -> stop(client) end)
+      GenServer.cast(client, {:send, {:text, "ready"}})
+      assert_receive {:frame, :text, "ready"}
+    end
+
+    test "returns the first attempt's failure and stops normally, sparing the caller" do
+      name = unique_name()
+      url = ws_url(TestServer.free_port())
+
+      # This test process is linked and not trapping exits, so stopping with the
+      # handler's :boom would kill it.
+      assert {:error, {:open_error, :econnrefused}} =
+               Julep.connect(
+                 TestClient,
+                 client_opts(url: url, name: name, on_disconnect: {:stop, :boom})
+               )
+
+      assert_stopped(name)
+    end
+
+    test "stops a client that asked to reconnect after its first attempt failed" do
+      name = unique_name()
+      url = ws_url(TestServer.free_port())
+
+      assert {:error, {:open_error, :econnrefused}} =
+               Julep.connect(TestClient, client_opts(url: url, name: name))
+
+      assert_stopped(name)
+    end
+  end
+
+  describe "wait_until_connected/2" do
+    test "returns :ok once connected" do
+      client = start_client(url: ws_url(TestServer.start(self(), :idle)))
+
+      assert :ok = Julep.wait_until_connected(client)
+    end
+
+    test "returns the failure of the attempt in flight" do
+      # A listener that never accepts leaves the upgrade unanswered.
+      {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(listener)
+
+      client =
+        start_client(url: ws_url(port), connect_timeout: 100, on_disconnect: {:stop, :normal})
+
+      assert {:error, :connect_timeout} = Julep.wait_until_connected(client)
+    end
+
+    test "answers at once between reconnect attempts" do
+      client =
+        start_client(
+          url: ws_url(TestServer.free_port()),
+          backoff: fn _attempt -> :timer.minutes(1) end
+        )
+
+      assert_receive {:disconnected, {:open_error, :econnrefused}}
+
+      assert {:error, {:not_connecting, :reconnecting}} = Julep.wait_until_connected(client)
+    end
+  end
+
   defp start_client(opts) do
-    {client_opts, opts} = Keyword.split(opts, [:on_disconnect, :header, :connect_header])
-    opts = Keyword.put_new(opts, :backoff, fn _attempt -> 0 end)
-    {:ok, client} = Julep.start_link(TestClient, [arg: [test: self()] ++ client_opts] ++ opts)
+    {:ok, client} = Julep.start_link(TestClient, client_opts(opts))
     on_exit(fn -> stop(client) end)
     client
+  end
+
+  defp client_opts(opts) do
+    {client_opts, opts} = Keyword.split(opts, [:on_disconnect, :header, :connect_header])
+    opts = Keyword.put_new(opts, :backoff, fn _attempt -> 0 end)
+    [arg: [test: self()] ++ client_opts] ++ opts
+  end
+
+  defp unique_name, do: :"julep_test_#{System.unique_integer([:positive])}"
+
+  # Monitoring a name nobody holds yields an immediate :noproc DOWN.
+  defp assert_stopped(name) do
+    ref = Process.monitor(name)
+    assert_receive {:DOWN, ^ref, :process, _pid, _reason}
   end
 
   # A normal test exit leaves a linked client running, so stop it explicitly.

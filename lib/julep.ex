@@ -252,10 +252,83 @@ defmodule Julep do
   """
   @spec start_link(module(), [option()]) :: GenServer.on_start()
   def start_link(module, opts) when is_atom(module) and is_list(opts) do
+    {result, _policy} = start(module, opts, nil)
+    result
+  end
+
+  @doc """
+  Starts a client process linked to the caller and waits for its first
+  connection attempt.
+
+  Returns `{:ok, pid}` once the WebSocket is connected. If the first attempt
+  fails, returns `{:error, reason}` with the reason `c:handle_disconnect/2`
+  received, and the client process has stopped normally, so the linked caller
+  survives it. That holds even if `c:handle_disconnect/2` asked to reconnect: a
+  client that should keep retrying until it connects belongs under
+  `start_link/2` instead.
+
+  Takes the options of `start_link/2`, plus `:timeout`, how long to wait in
+  milliseconds. It defaults to five seconds beyond `:connect_timeout`, so the
+  attempt gives up first.
+  """
+  @spec connect(module(), [option() | {:timeout, timeout()}]) :: {:ok, pid()} | {:error, term()}
+  def connect(module, opts) when is_atom(module) and is_list(opts) do
+    {timeout, opts} = Keyword.pop(opts, :timeout)
+
+    case start(module, opts, self()) do
+      {{:ok, pid}, policy} ->
+        await_first_connection(pid, timeout || policy.connect_timeout + :timer.seconds(5))
+
+      {error, _policy} ->
+        error
+    end
+  end
+
+  @doc """
+  Waits for the client's current connection attempt to finish.
+
+  Returns `:ok` once the WebSocket is connected, or `{:error, reason}` with the
+  reason `c:handle_disconnect/2` received if the attempt fails. While the client
+  is neither connected nor connecting, for example between reconnect attempts,
+  it returns `{:error, {:not_connecting, phase}}` at once.
+
+  A client started with `start_link/2` whose first attempt fails at once can
+  stop before this call arrives. `connect/2` starts the client and waits for it
+  without that race.
+
+  The default timeout is five seconds beyond the default `:connect_timeout`.
+  """
+  @spec wait_until_connected(GenServer.server(), timeout()) :: :ok | {:error, term()}
+  def wait_until_connected(server, timeout \\ :timer.seconds(35)) do
+    GenServer.call(server, {Julep.Server, :await}, timeout)
+  catch
+    :exit, {reason, {GenServer, :call, _args}} -> {:error, reason}
+  end
+
+  defp start(module, opts, starter) do
     {name, opts} = Keyword.pop(opts, :name)
     opts = Keyword.validate!(opts, @options)
-    init = {module, Keyword.get(opts, :arg), Plan.new(opts), Policy.new(opts)}
-    GenServer.start_link(Julep.Server, init, if(name, do: [name: name], else: []))
+    policy = Policy.new(opts)
+    init = {module, Keyword.get(opts, :arg), Plan.new(opts), policy, starter}
+    {GenServer.start_link(Julep.Server, init, if(name, do: [name: name], else: [])), policy}
+  end
+
+  defp await_first_connection(pid, timeout) do
+    case wait_until_connected(pid, timeout) do
+      :ok ->
+        {:ok, pid}
+
+      {:error, reason} ->
+        stop_quietly(pid)
+        {:error, reason}
+    end
+  end
+
+  # The client may already be stopping, having answered with a held failure.
+  defp stop_quietly(pid) do
+    GenServer.stop(pid, :normal)
+  catch
+    :exit, _reason -> :ok
   end
 
   defmacro __using__(_opts) do

@@ -19,6 +19,11 @@ defmodule Julep.Server do
   alias Julep.Request
   alias Julep.Session
   alias Julep.Timers
+  alias Julep.Waiters
+
+  # How long a held first-attempt failure waits for the starter's call, which
+  # Julep.connect/2 makes straight after starting the client.
+  @hold_timeout :timer.seconds(5)
 
   defmodule State do
     @moduledoc false
@@ -32,6 +37,7 @@ defmodule Julep.Server do
       :session,
       phase: :initial,
       timers: %{},
+      waiters: %Julep.Waiters{},
       attempt: 0
     ]
 
@@ -43,13 +49,20 @@ defmodule Julep.Server do
             session: Julep.Session.t() | nil,
             phase: Julep.Phase.t(),
             timers: Julep.Timers.t(),
+            waiters: Julep.Waiters.t(),
             attempt: non_neg_integer()
           }
   end
 
   @impl GenServer
-  def init({module, arg, plan, policy}) do
-    state = %State{handler: Handler.init(module, arg), plan: plan, policy: policy}
+  def init({module, arg, plan, policy, starter}) do
+    state = %State{
+      handler: Handler.init(module, arg),
+      plan: plan,
+      policy: policy,
+      waiters: Waiters.new(starter)
+    }
+
     {:ok, state, {:continue, :connect}}
   end
 
@@ -84,6 +97,14 @@ defmodule Julep.Server do
   def handle_info({:DOWN, ref, :process, pid, reason}, %State{dial: {pid, ref}} = state),
     do: disconnect({:open_error, reason}, %{state | dial: nil})
 
+  # The starter died before collecting a held failure, so stop with the
+  # handler's reason after all.
+  def handle_info(
+        {:DOWN, ref, :process, _pid, _reason},
+        %State{waiters: %Waiters{monitor: ref, held: {reason, _}}} = state
+      ),
+      do: {:stop, reason, state}
+
   def handle_info({Timers, :connect}, %State{phase: phase} = state) when is_connecting(phase),
     do: disconnect(:connect_timeout, state)
 
@@ -97,6 +118,9 @@ defmodule Julep.Server do
 
   def handle_info({Timers, :close}, %State{phase: :closing} = state),
     do: disconnect(:close_timeout, state)
+
+  def handle_info({Timers, :hold}, %State{waiters: %Waiters{held: {reason, _}}} = state),
+    do: {:stop, reason, state}
 
   def handle_info({Timers, _name}, state), do: {:noreply, state}
 
@@ -112,6 +136,14 @@ defmodule Julep.Server do
     do: apply_handler(state, Handler.handle_info(state.handler, message))
 
   @impl GenServer
+  def handle_call({__MODULE__, :await}, from, state) do
+    case Waiters.await(state.waiters, from, state.phase) do
+      {:reply, reply, waiters} -> {:reply, reply, %{state | waiters: waiters}}
+      {:noreply, waiters} -> {:noreply, %{state | waiters: waiters}}
+      {:stop, reason, reply, waiters} -> {:stop, reason, reply, %{state | waiters: waiters}}
+    end
+  end
+
   def handle_call(request, from, state) do
     {handler, reply, action} = Handler.handle_call(state.handler, request, from)
 
@@ -208,7 +240,7 @@ defmodule Julep.Server do
       |> disarm(:connect)
       |> arm(:idle, state.policy.idle_timeout)
       |> arm(:keepalive, state.policy.keepalive)
-      |> Map.put(:attempt, 0)
+      |> Map.merge(%{attempt: 0, waiters: Waiters.resolve(state.waiters, :ok)})
 
     apply_handler(state, Handler.handle_connect(state.handler))
   end
@@ -292,11 +324,30 @@ defmodule Julep.Server do
     case Handler.handle_disconnect(state.handler, reason) do
       {handler, :reconnect} ->
         delay = Policy.reconnect_delay(state.policy, state.attempt)
-        state = %{state | handler: handler} |> transition(:reconnecting) |> arm(:reconnect, delay)
+        waiters = Waiters.resolve(state.waiters, {:error, reason})
+
+        state =
+          %{state | handler: handler, waiters: waiters}
+          |> transition(:reconnecting)
+          |> arm(:reconnect, delay)
+
         {:noreply, state}
 
       {handler, {:stop, stop_reason}} ->
-        {:stop, stop_reason, transition(%{state | handler: handler}, :closed)}
+        stop(%{state | handler: handler}, stop_reason, reason)
+    end
+  end
+
+  # A caller waiting on this attempt gets the failure as its reply, and the stop
+  # is then :normal so a linked caller is not killed before it reads it.
+  defp stop(state, stop_reason, reason) do
+    case Waiters.stop(state.waiters, stop_reason, reason) do
+      {:stop, final_reason, waiters} ->
+        {:stop, final_reason, transition(%{state | waiters: waiters}, :closed)}
+
+      {:hold, waiters} ->
+        state = %{state | waiters: waiters} |> transition(:closed) |> arm(:hold, @hold_timeout)
+        {:noreply, state}
     end
   end
 
