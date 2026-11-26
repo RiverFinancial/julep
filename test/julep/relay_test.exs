@@ -1,0 +1,84 @@
+defmodule Julep.RelayTest do
+  use ExUnit.Case, async: true
+
+  alias Julep.Relay
+  alias Julep.TestServer
+
+  test "relays the connection and its frames to the caller" do
+    {:ok, client} = Relay.start_link(url: url(TestServer.start(self(), :echo)))
+    assert_receive {Relay, ^client, :connected}
+
+    assert :ok == Julep.send(client, [{:text, "hello"}, {:binary, <<1, 2>>}])
+
+    assert_receive {Relay, ^client, {:frame, {:text, "hello"}}}
+    assert_receive {Relay, ^client, {:frame, {:binary, <<1, 2>>}}}
+  end
+
+  test "waits for the first connection with connect/1" do
+    assert {:ok, client} = Relay.connect(url: url(TestServer.start(self(), :echo)))
+
+    assert :ok == Julep.send(client, {:text, "ready"})
+    assert_receive {Relay, ^client, {:frame, {:text, "ready"}}}
+  end
+
+  test "returns the failure of a first attempt from connect/1" do
+    assert {:error, {:open_error, :econnrefused}} ==
+             Relay.connect(url: url(TestServer.free_port()))
+  end
+
+  test "relays to another owner" do
+    test = self()
+    owner = spawn_link(fn -> forward(test) end)
+
+    {:ok, client} = Relay.start_link(url: url(TestServer.start(self(), :echo)), owner: owner)
+
+    assert_receive {:forwarded, {Relay, ^client, :connected}}
+    refute_received {Relay, ^client, :connected}
+  end
+
+  test "relays a disconnect and reconnects by default" do
+    port = TestServer.start(self(), :manual)
+    {:ok, client} = Relay.start_link(url: url(port), backoff: fn _failures -> 0 end)
+    assert_receive {Relay, ^client, :connected}
+    assert_receive {:server, server}
+
+    send(server, :close)
+
+    assert_receive {Relay, ^client, {:disconnected, :remote_close}}
+    assert_receive {Relay, ^client, :connected}
+  end
+
+  test "stops after a disconnect when told not to reconnect" do
+    {:ok, client} = Relay.start_link(url: url(TestServer.free_port()), reconnect: false)
+    ref = Process.monitor(client)
+
+    assert_receive {Relay, ^client, {:disconnected, {:open_error, :econnrefused}}}
+    assert_receive {:DOWN, ^ref, :process, ^client, :normal}
+  end
+
+  test "stops when its owner exits" do
+    owner = spawn(fn -> forward(self()) end)
+    {:ok, client} = Relay.start_link(url: url(TestServer.start(self(), :idle)), owner: owner)
+    ref = Process.monitor(client)
+
+    Process.exit(owner, :kill)
+
+    assert_receive {:DOWN, ^ref, :process, ^client, :normal}
+  end
+
+  test "raises in the caller for an owner that is not a pid" do
+    assert_raise FunctionClauseError, fn ->
+      Relay.start_link(url: "ws://localhost", owner: :me)
+    end
+  end
+
+  defp forward(to) do
+    receive do
+      message ->
+        send(to, {:forwarded, message})
+        forward(to)
+    end
+  end
+
+  defp url(port), do: "ws://127.0.0.1:#{port}/ws"
+end
