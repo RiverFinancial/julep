@@ -88,6 +88,12 @@ defmodule Julep.Server do
 
   def handle_info({Timers, :reconnect}, %State{phase: :reconnecting} = state), do: connect(state)
 
+  def handle_info({Timers, :idle}, %State{phase: :connected} = state),
+    do: disconnect(:idle_timeout, state)
+
+  def handle_info({Timers, :keepalive}, %State{phase: :connected} = state),
+    do: send_frames([:ping], arm(state, :keepalive, state.policy.keepalive))
+
   def handle_info({Timers, _name}, state), do: {:noreply, state}
 
   # Late traffic from a socket this client has already closed.
@@ -164,7 +170,14 @@ defmodule Julep.Server do
     Plan.upgrade(state.plan, request)
   end
 
+  # Only a complete frame counts as liveness, so a trickle of partial frames
+  # cannot hold off idle recycling.
   defp handle_events(events, state) do
+    state =
+      if Enum.any?(events, &match?({:frame, _frame}, &1)),
+        do: arm(state, :idle, state.policy.idle_timeout),
+        else: state
+
     Enum.reduce_while(events, {:noreply, state}, fn event, {:noreply, state} ->
       case handle_event(event, state) do
         {:noreply, %State{phase: phase} = state} when is_upgraded(phase) ->
@@ -177,7 +190,14 @@ defmodule Julep.Server do
   end
 
   defp handle_event(:upgraded, %State{phase: :upgrading} = state) do
-    state = state |> transition(:connected) |> disarm(:connect) |> Map.put(:attempt, 0)
+    state =
+      state
+      |> transition(:connected)
+      |> disarm(:connect)
+      |> arm(:idle, state.policy.idle_timeout)
+      |> arm(:keepalive, state.policy.keepalive)
+      |> Map.put(:attempt, 0)
+
     apply_handler(state, Handler.handle_connect(state.handler))
   end
 

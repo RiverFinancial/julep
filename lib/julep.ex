@@ -125,6 +125,7 @@ defmodule Julep do
   `reason` is one of:
 
     * `:connect_timeout` - the attempt took longer than `:connect_timeout`.
+    * `:idle_timeout` - nothing arrived from the server for `:idle_timeout`.
     * `:remote_close` - the server closed the WebSocket.
     * `{:open_error, reason}` - the dial failed, for example with
       `:econnrefused` or a TLS alert.
@@ -189,9 +190,21 @@ defmodule Julep do
           | {:subprotocols, [String.t()]}
           | {:connect_timeout, pos_integer()}
           | {:send_timeout, pos_integer()}
+          | {:keepalive, pos_integer() | nil}
+          | {:idle_timeout, pos_integer() | nil}
           | {:backoff, (attempt :: pos_integer() -> non_neg_integer())}
 
-  @options [:url, :arg, :tls_opts, :subprotocols, :connect_timeout, :send_timeout, :backoff]
+  @options [
+    :url,
+    :arg,
+    :tls_opts,
+    :subprotocols,
+    :connect_timeout,
+    :send_timeout,
+    :keepalive,
+    :idle_timeout,
+    :backoff
+  ]
 
   @doc """
   Starts a client process linked to the caller.
@@ -212,6 +225,12 @@ defmodule Julep do
       dial to the end of the upgrade, in milliseconds. Defaults to 30 seconds.
     * `:send_timeout` - how long a single socket write may block before the
       connection is treated as broken, in milliseconds. Defaults to 10 seconds.
+    * `:keepalive` - how often to ping the server while connected, in
+      milliseconds. Defaults to `nil`, which sends no pings.
+    * `:idle_timeout` - how long the connection may go without a frame from the
+      server before it is dropped with `:idle_timeout`, in milliseconds. Any
+      frame counts, including the pong that answers a keepalive ping. Defaults
+      to `nil`, which never drops an idle connection.
     * `:backoff` - a function from the attempt number, starting at 1, to the
       delay before reconnecting in milliseconds. Defaults to doubling from one
       second up to 30 seconds.

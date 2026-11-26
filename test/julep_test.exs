@@ -160,6 +160,31 @@ defmodule JulepTest do
     end
   end
 
+  describe "keepalive and idle" do
+    test "pings the server at the keepalive interval" do
+      start_client(url: ws_url(TestServer.start(self(), :idle)), keepalive: 10)
+
+      assert_receive :server_pinged
+      assert_receive :server_pinged
+    end
+
+    test "drops a connection that stays idle, then reconnects" do
+      start_client(url: ws_url(TestServer.start(self(), :idle)), idle_timeout: 50)
+      assert_receive {:connected, 1}
+
+      assert_receive {:disconnected, :idle_timeout}
+      assert_receive {:connected, 2}
+    end
+
+    test "counts pongs answering keepalive pings as liveness" do
+      port = TestServer.start(self(), :idle)
+      start_client(url: ws_url(port), keepalive: 10, idle_timeout: 100)
+      assert_receive {:connected, 1}
+
+      refute_receive {:disconnected, :idle_timeout}, 300
+    end
+  end
+
   describe "callbacks" do
     test "handle_call replies and sends the returned frames" do
       client = start_client(url: ws_url(TestServer.start(self(), :echo)))
