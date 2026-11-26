@@ -5,6 +5,7 @@ defmodule JulepTest do
 
   alias Julep.NotConnectedError
   alias Julep.TestClient
+  alias Julep.TestRawServer
   alias Julep.TestServer
 
   describe "start_link/2" do
@@ -182,6 +183,63 @@ defmodule JulepTest do
       assert_receive {:connected, 1}
 
       refute_receive {:disconnected, :idle_timeout}, 300
+    end
+  end
+
+  describe "closing" do
+    test "disconnects with :local_close once the server answers the client's close" do
+      client = start_client(url: ws_url(TestServer.start(self(), :echo)))
+      assert_receive {:connected, 1}
+
+      GenServer.cast(client, {:send, {:close, 1000, "done"}})
+
+      assert_receive {:disconnected, :local_close}
+    end
+
+    test "gives up on a close the server never answers" do
+      client = start_client(url: ws_url(TestRawServer.start(self())), close_timeout: 50)
+      assert_receive {:connected, 1}
+
+      GenServer.cast(client, {:send, :close})
+
+      assert_receive {:raw_frame, :close}
+      assert_receive {:disconnected, :close_timeout}
+    end
+
+    test "drops data frames that arrive after the client's close" do
+      client = start_client(url: ws_url(TestRawServer.start(self())), close_timeout: 50)
+      assert_receive {:raw_server, server}
+      assert_receive {:connected, 1}
+      GenServer.cast(client, {:send, :close})
+      assert_receive {:raw_frame, :close}
+
+      send(server, {:send, <<0x81, 4, "late">>})
+
+      assert_receive {:disconnected, :close_timeout}
+      refute_received {:frame, _type, _payload}
+    end
+
+    test "still answers pings while waiting for the server's close" do
+      client = start_client(url: ws_url(TestRawServer.start(self())))
+      assert_receive {:raw_server, server}
+      assert_receive {:connected, 1}
+      GenServer.cast(client, {:send, :close})
+      assert_receive {:raw_frame, :close}
+
+      send(server, {:send, <<0x89, 2, "hi">>})
+
+      assert_receive {:raw_frame, :pong}
+    end
+
+    @tag :capture_log
+    test "crashes with NotConnectedError when sending after the client's close" do
+      Process.flag(:trap_exit, true)
+      client = start_client(url: ws_url(TestRawServer.start(self())))
+      assert_receive {:connected, 1}
+
+      GenServer.cast(client, {:send, [:close, {:text, "too late"}]})
+
+      assert_receive {:EXIT, ^client, {%NotConnectedError{phase: :closing}, _stacktrace}}
     end
   end
 

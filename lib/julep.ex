@@ -127,6 +127,9 @@ defmodule Julep do
     * `:connect_timeout` - the attempt took longer than `:connect_timeout`.
     * `:idle_timeout` - nothing arrived from the server for `:idle_timeout`.
     * `:remote_close` - the server closed the WebSocket.
+    * `:local_close` - the client sent a close frame and the server answered it.
+    * `:close_timeout` - the client sent a close frame and the server did not
+      answer within `:close_timeout`.
     * `{:open_error, reason}` - the dial failed, for example with
       `:econnrefused` or a TLS alert.
     * `{:upgrade_failed, status}` - the server answered the upgrade with an
@@ -192,6 +195,7 @@ defmodule Julep do
           | {:send_timeout, pos_integer()}
           | {:keepalive, pos_integer() | nil}
           | {:idle_timeout, pos_integer() | nil}
+          | {:close_timeout, pos_integer()}
           | {:backoff, (attempt :: pos_integer() -> non_neg_integer())}
 
   @options [
@@ -203,6 +207,7 @@ defmodule Julep do
     :send_timeout,
     :keepalive,
     :idle_timeout,
+    :close_timeout,
     :backoff
   ]
 
@@ -231,6 +236,8 @@ defmodule Julep do
       server before it is dropped with `:idle_timeout`, in milliseconds. Any
       frame counts, including the pong that answers a keepalive ping. Defaults
       to `nil`, which never drops an idle connection.
+    * `:close_timeout` - how long to wait for the server to answer a close frame
+      the client sent, in milliseconds. Defaults to 5 seconds.
     * `:backoff` - a function from the attempt number, starting at 1, to the
       delay before reconnecting in milliseconds. Defaults to doubling from one
       second up to 30 seconds.

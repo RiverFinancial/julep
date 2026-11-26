@@ -94,6 +94,9 @@ defmodule Julep.Server do
   def handle_info({Timers, :keepalive}, %State{phase: :connected} = state),
     do: send_frames([:ping], arm(state, :keepalive, state.policy.keepalive))
 
+  def handle_info({Timers, :close}, %State{phase: :closing} = state),
+    do: disconnect(:close_timeout, state)
+
   def handle_info({Timers, _name}, state), do: {:noreply, state}
 
   # Late traffic from a socket this client has already closed.
@@ -212,6 +215,14 @@ defmodule Julep.Server do
   defp handle_event({:frame, {:close, _code, _reason}}, %State{phase: :connected} = state),
     do: disconnect(:remote_close, send_control(:close, state))
 
+  defp handle_event({:frame, {:close, _code, _reason}}, %State{phase: :closing} = state),
+    do: disconnect(:local_close, state)
+
+  # A pong is owed until the server's close arrives, even after our own.
+  defp handle_event({:frame, {:ping, payload}}, %State{phase: :closing} = state),
+    do: {:noreply, send_control({:pong, payload}, state)}
+
+  # Pongs, and any data frame that arrives after the client's close.
   defp handle_event({:frame, _frame}, state), do: {:noreply, state}
 
   defp handle_event({:error, reason}, state), do: disconnect(reason, state)
@@ -230,13 +241,24 @@ defmodule Julep.Server do
 
   defp send_frames([frame | frames], %State{phase: :connected} = state) do
     case Session.send_frame(state.session, frame) do
-      {:ok, session} -> send_frames(frames, %{state | session: session})
+      {:ok, session} -> send_frames(frames, track_close(%{state | session: session}, frame))
       {:error, session, reason} -> disconnect(reason, %{state | session: session})
     end
   end
 
   defp send_frames(_frames, state),
     do: raise(NotConnectedError, module: state.handler.module, phase: state.phase)
+
+  # RFC 6455 forbids data frames after a sent close, so the client waits in
+  # :closing, where sends raise, until the server answers or :close_timeout
+  # passes.
+  defp track_close(state, :close), do: enter_closing(state)
+  defp track_close(state, {:close, _reason}), do: enter_closing(state)
+  defp track_close(state, {:close, _code, _reason}), do: enter_closing(state)
+  defp track_close(state, _frame), do: state
+
+  defp enter_closing(state),
+    do: state |> transition(:closing) |> arm(:close, state.policy.close_timeout)
 
   # Best effort: the peer may already be gone, and the disconnect that follows
   # does not depend on the write.
