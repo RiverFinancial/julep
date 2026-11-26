@@ -1,9 +1,7 @@
 defmodule Julep.Dialer do
   @moduledoc false
-  # Dials in a monitored helper process, so the client keeps handling its
-  # mailbox while Mint blocks: callers can queue up and the connect timer can
-  # fire. The helper hands the socket over in passive mode, so no socket message
-  # can race the result, and reports `{Julep.Dialer, helper, result}`.
+  # Dials in a monitored helper process, so the client can keep handling its
+  # mailbox while Mint blocks.
 
   alias Julep.Reason
 
@@ -43,7 +41,7 @@ defmodule Julep.Dialer do
 
     {task, task_ref} =
       spawn_monitor(fn ->
-        result = with {:ok, conn} <- open(dial), do: hand_over(conn, helper)
+        result = with {:ok, conn} <- open(dial), do: handover(conn, helper)
         send(helper, {__MODULE__, self(), result})
       end)
 
@@ -63,29 +61,28 @@ defmodule Julep.Dialer do
           {:error, :connect_timeout}
       end
 
-    result = with {:ok, conn} <- result, do: hand_over(conn, client)
+    result = with {:ok, conn} <- result, do: handover(conn, client)
     send(client, {__MODULE__, self(), result})
   end
 
   defp open({scheme, host, port, opts}) do
     case Mint.HTTP.connect(scheme, host, port, opts) do
       {:ok, conn} -> {:ok, conn}
-      {:error, error} -> {:error, open_error(Reason.from_error(error))}
+      {:error, error} -> {:error, translate_open_error(Reason.error_from_mint(error))}
     end
   end
 
-  # Mint nests errors from the CONNECT exchange under {:proxy, reason}. A TLS
-  # failure on either leg is a plain transport error and stays an :open_error.
-  defp open_error({:proxy, {:unexpected_status, status}}), do: {:tunnel_failed, status}
-  defp open_error({:proxy, reason}), do: {:tunnel_error, reason}
-  defp open_error(reason), do: {:open_error, reason}
+  # Mint nests errors from the CONNECT exchange under {:proxy, reason}.
+  defp translate_open_error({:proxy, {:unexpected_status, status}}), do: {:tunnel_failed, status}
+  defp translate_open_error({:proxy, reason}), do: {:tunnel_error, reason}
+  defp translate_open_error(reason), do: {:open_error, reason}
 
-  defp hand_over(conn, pid) do
+  defp handover(conn, pid) do
     with {:ok, conn} <- Mint.HTTP.set_mode(conn, :passive),
          {:ok, conn} <- Mint.HTTP.controlling_process(conn, pid) do
       {:ok, conn}
     else
-      {:error, error} -> {:error, {:open_error, Reason.from_error(error)}}
+      {:error, error} -> {:error, {:open_error, Reason.error_from_mint(error)}}
     end
   end
 

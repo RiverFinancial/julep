@@ -171,7 +171,7 @@ defmodule JulepTest do
     test "crashes with NotConnectedError when sending while not connected" do
       Process.flag(:trap_exit, true)
       port = TestServer.start(self(), :manual)
-      client = start_client(url: ws_url(port), backoff: fn _attempt -> :timer.minutes(1) end)
+      client = start_client(url: ws_url(port), backoff: fn _failures -> :timer.minutes(1) end)
       assert_receive {:server, server}
       send(server, :close)
       assert_receive {:disconnected, :remote_close}
@@ -588,7 +588,7 @@ defmodule JulepTest do
       client =
         start_client(
           url: ws_url(TestServer.free_port()),
-          backoff: fn _attempt -> :timer.minutes(1) end
+          backoff: fn _failures -> :timer.minutes(1) end
         )
 
       assert_receive {:disconnected, {:open_error, :econnrefused}}
@@ -605,7 +605,7 @@ defmodule JulepTest do
 
   defp client_opts(opts) do
     {client_opts, opts} = Keyword.split(opts, [:on_disconnect, :header, :connect_header])
-    opts = Keyword.put_new(opts, :backoff, fn _attempt -> 0 end)
+    opts = Keyword.put_new(opts, :backoff, fn _failures -> 0 end)
     [arg: [test: self()] ++ client_opts] ++ opts
   end
 

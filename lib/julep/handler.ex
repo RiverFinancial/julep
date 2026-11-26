@@ -1,8 +1,8 @@
 defmodule Julep.Handler do
   @moduledoc false
   # The client module and its state. Every callback runs through here, which
-  # turns its return value into one action for the server: nothing, frames to
-  # send in order, or a stop.
+  # turns its return value into *one* action for the server: do nothing, send
+  # frames, or stop.
 
   @enforce_keys [:module, :state]
   defstruct [:module, :state]
@@ -44,13 +44,13 @@ defmodule Julep.Handler do
         {put(handler, state), {:reply, reply}, :none}
 
       {:reply, reply, state, {:send, frames}} ->
-        {put(handler, state), {:reply, reply}, send_action(frames)}
+        {put(handler, state), {:reply, reply}, sends(frames)}
 
       {:noreply, state} ->
         {put(handler, state), :noreply, :none}
 
       {:noreply, state, {:send, frames}} ->
-        {put(handler, state), :noreply, send_action(frames)}
+        {put(handler, state), :noreply, sends(frames)}
 
       {:stop, reason, reply, state} ->
         {put(handler, state), {:reply, reply}, {:stop, reason}}
@@ -75,11 +75,11 @@ defmodule Julep.Handler do
   defp result(handler, {:noreply, state}), do: {put(handler, state), :none}
 
   defp result(handler, {:noreply, state, {:send, frames}}),
-    do: {put(handler, state), send_action(frames)}
+    do: {put(handler, state), sends(frames)}
 
   defp result(handler, {:stop, reason, state}), do: {put(handler, state), {:stop, reason}}
 
-  defp send_action(frames), do: {:send, List.wrap(frames)}
+  defp sends(frames), do: {:send, List.wrap(frames)}
 
   defp put(handler, state), do: %{handler | state: state}
 end

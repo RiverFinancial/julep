@@ -38,8 +38,8 @@ defmodule Julep.Telemetry do
   """
 
   @doc false
-  @spec connect_start(map(), pos_integer()) :: integer()
-  def connect_start(metadata, attempt) do
+  @spec emit_connect_start_event(map(), pos_integer()) :: integer()
+  def emit_connect_start_event(metadata, attempt) do
     now = System.monotonic_time()
 
     :telemetry.execute(
@@ -52,8 +52,9 @@ defmodule Julep.Telemetry do
   end
 
   @doc false
-  @spec connect_stop(map(), integer(), pos_integer(), :ok | {:error, term()}) :: integer()
-  def connect_stop(metadata, started, attempt, result) do
+  @spec emit_connect_stop_event(map(), integer(), pos_integer(), :ok | {:error, term()}) ::
+          integer()
+  def emit_connect_stop_event(metadata, started, attempt, result) do
     now = System.monotonic_time()
 
     :telemetry.execute(
@@ -66,8 +67,9 @@ defmodule Julep.Telemetry do
   end
 
   @doc false
-  @spec disconnect(map(), integer(), term(), {:reconnect, non_neg_integer()} | :stop) :: :ok
-  def disconnect(metadata, connected, reason, action) do
+  @spec emit_disconnect_event(map(), integer(), term(), {:reconnect, non_neg_integer()} | :stop) ::
+          :ok
+  def emit_disconnect_event(metadata, connected, reason, action) do
     :telemetry.execute(
       [:julep, :disconnect],
       %{duration: System.monotonic_time() - connected},
@@ -76,8 +78,8 @@ defmodule Julep.Telemetry do
   end
 
   @doc false
-  @spec frame(:sent | :received, map(), term()) :: :ok
-  def frame(direction, metadata, frame) do
+  @spec emit_frame_event(:sent | :received, map(), term()) :: :ok
+  def emit_frame_event(direction, metadata, frame) do
     {type, size} = describe(frame)
     :telemetry.execute([:julep, :frame, direction], %{size: size}, Map.put(metadata, :type, type))
   end

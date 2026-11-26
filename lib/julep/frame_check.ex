@@ -1,15 +1,14 @@
 defmodule Julep.FrameCheck do
   @moduledoc false
   # Enforces the RFC 6455 frame-header rules a client must apply to inbound
-  # frames but that Mint.WebSocket does not: server frames must be unmasked
-  # (section 5.1), control frames must be unfragmented and at most 125 bytes
-  # (section 5.5), and payload lengths must use the minimal encoding (section
-  # 5.2). It runs over the raw byte stream ahead of Mint.WebSocket.decode/2,
-  # which strips these header details before they can be judged.
+  # frames but that Mint.WebSocket does not:
+  #   * Server frames must be unmasked (section 5.1)
+  #   * Control frames must be unfragmented and at most 125 bytes (section 5.5)
+  #   * Payload lengths must use the minimal encoding (section 5.2).
   #
-  # Two states per connection: accumulate a header (at most 10 bytes: 2 fixed
-  # plus 8 of extended length; a mask never follows since masked frames are
-  # rejected), validate it, then skip the payload without inspecting it.
+  # This accumulates a header (at most 10 bytes: 2 fixed plus 8 of extended
+  # length; a mask never follows since masked frames are rejected) and
+  # validates it, then skips the payload without inspecting it.
 
   @type t :: {:header, binary()} | {:payload, non_neg_integer()}
 

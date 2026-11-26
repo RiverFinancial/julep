@@ -83,14 +83,6 @@ defmodule Julep.PlanTest do
     end
   end
 
-  describe "upgrade_request/1" do
-    test "starts from the URL's path and query" do
-      plan = Plan.new(url: "wss://origin/ws/v1?a=1")
-
-      assert %Request{path: "/ws/v1", query: "a=1", headers: []} = Plan.upgrade_request(plan)
-    end
-  end
-
   describe "upgrade/2" do
     test "targets the prepared path and query with the prepared headers" do
       plan = Plan.new(url: "wss://origin/ws")

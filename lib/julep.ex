@@ -77,11 +77,11 @@ defmodule Julep do
           | {:close, code :: non_neg_integer(), reason :: iodata()}
 
   @typedoc "Frames to send after a callback returns, in order."
-  @type send_frames :: {:send, frame() | [frame()]}
+  @type action :: {:send, frame() | [frame()]}
 
   @type result ::
           {:noreply, state :: term()}
-          | {:noreply, state :: term(), send_frames()}
+          | {:noreply, state :: term(), action()}
           | {:stop, reason :: term(), state :: term()}
 
   @typedoc """
@@ -151,9 +151,9 @@ defmodule Julep do
   """
   @callback handle_call(request :: term(), GenServer.from(), state :: term()) ::
               {:reply, reply :: term(), state :: term()}
-              | {:reply, reply :: term(), state :: term(), send_frames()}
+              | {:reply, reply :: term(), state :: term(), action()}
               | {:noreply, state :: term()}
-              | {:noreply, state :: term(), send_frames()}
+              | {:noreply, state :: term(), action()}
               | {:stop, reason :: term(), reply :: term(), state :: term()}
               | {:stop, reason :: term(), state :: term()}
 
@@ -320,16 +320,15 @@ defmodule Julep do
         {:ok, pid}
 
       {:error, reason} ->
-        stop_quietly(pid)
+        try do
+          GenServer.stop(pid, :normal)
+        catch
+          # The client may already be stopping, having answered with a held failure.
+          :exit, _reason -> :ok
+        end
+
         {:error, reason}
     end
-  end
-
-  # The client may already be stopping, having answered with a held failure.
-  defp stop_quietly(pid) do
-    GenServer.stop(pid, :normal)
-  catch
-    :exit, _reason -> :ok
   end
 
   defmacro __using__(_opts) do

@@ -24,13 +24,13 @@ defmodule Julep.Policy do
       close_timeout: Keyword.get(opts, :close_timeout, :timer.seconds(5)),
       keepalive: Keyword.get(opts, :keepalive),
       idle_timeout: Keyword.get(opts, :idle_timeout),
-      backoff: Keyword.get(opts, :backoff, &default_backoff/1)
+      backoff: Keyword.get(opts, :backoff, &default_backoff_strategy/1)
     }
   end
 
   @spec reconnect_delay(t(), pos_integer()) :: non_neg_integer()
-  def reconnect_delay(%__MODULE__{backoff: backoff}, attempt), do: backoff.(attempt)
+  def reconnect_delay(%__MODULE__{backoff: backoff}, failures), do: backoff.(failures)
 
-  defp default_backoff(attempt),
-    do: min(:timer.seconds(1) * Integer.pow(2, min(attempt - 1, 5)), :timer.seconds(30))
+  defp default_backoff_strategy(failures),
+    do: min(:timer.seconds(1) * Integer.pow(2, min(failures - 1, 5)), :timer.seconds(30))
 end

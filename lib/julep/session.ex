@@ -1,8 +1,7 @@
 defmodule Julep.Session do
   @moduledoc false
   # One Mint connection carrying one WebSocket. It turns socket messages into
-  # events and frames into socket writes, and makes no lifecycle decisions: the
-  # server decides what each event means in the current phase.
+  # events and frames into writes, and makes no lifecycle decisions itself.
 
   alias Julep.FrameCheck
   alias Julep.Reason
@@ -43,7 +42,7 @@ defmodule Julep.Session do
         upgrade_responses(responses, %{session | conn: conn})
 
       {:error, conn, error, _responses} ->
-        {:error, %{session | conn: conn}, {:upgrade_error, Reason.from_error(error)}}
+        {:error, %{session | conn: conn}, {:upgrade_error, Reason.error_from_mint(error)}}
     end
   end
 
@@ -53,7 +52,7 @@ defmodule Julep.Session do
         websocket_responses(responses, %{session | conn: conn}, [])
 
       {:error, conn, error, _responses} ->
-        {:error, %{session | conn: conn}, {:transport_error, Reason.from_error(error)}}
+        {:error, %{session | conn: conn}, {:transport_error, Reason.error_from_mint(error)}}
     end
   end
 
@@ -68,11 +67,11 @@ defmodule Julep.Session do
             {:ok, %{session | conn: conn}}
 
           {:error, conn, error} ->
-            {:error, %{session | conn: conn}, {:transport_error, Reason.from_error(error)}}
+            {:error, %{session | conn: conn}, {:transport_error, Reason.error_from_mint(error)}}
         end
 
       {:error, websocket, error} ->
-        {:error, %{session | websocket: websocket}, {:ws_error, Reason.from_error(error)}}
+        {:error, %{session | websocket: websocket}, {:ws_error, Reason.error_from_mint(error)}}
     end
   end
 
@@ -91,7 +90,7 @@ defmodule Julep.Session do
 
       {:error, error} ->
         {:ok, _conn} = Mint.HTTP.close(conn)
-        {:error, {:open_error, Reason.from_error(error)}}
+        {:error, {:open_error, Reason.error_from_mint(error)}}
     end
   end
 
@@ -102,7 +101,7 @@ defmodule Julep.Session do
 
       {:error, conn, error} ->
         {:ok, _conn} = Mint.HTTP.close(conn)
-        {:error, {:upgrade_error, Reason.from_error(error)}}
+        {:error, {:upgrade_error, Reason.error_from_mint(error)}}
     end
   end
 
@@ -125,7 +124,7 @@ defmodule Julep.Session do
   defp upgrade_responses([{:done, ref} | _rest], %{ref: ref} = session), do: establish(session)
 
   defp upgrade_responses([{:error, ref, error} | _rest], %{ref: ref} = session),
-    do: {:error, session, {:upgrade_error, Reason.from_error(error)}}
+    do: {:error, session, {:upgrade_error, Reason.error_from_mint(error)}}
 
   # Mint.WebSocket.new/4 has to run while handling the message that completed
   # the 101: frame bytes that reach Mint's plain HTTP/1 parser after it make Mint
@@ -152,7 +151,7 @@ defmodule Julep.Session do
         {:ok, session, [:upgraded | events]}
 
       {:error, conn, error} ->
-        {:error, %{session | conn: conn}, {:upgrade_error, Reason.from_error(error)}}
+        {:error, %{session | conn: conn}, {:upgrade_error, Reason.error_from_mint(error)}}
     end
   end
 
@@ -164,15 +163,12 @@ defmodule Julep.Session do
   end
 
   defp websocket_responses([{:error, ref, error} | _rest], %{ref: ref} = session, events),
-    do: {:ok, session, events ++ [{:error, {:transport_error, Reason.from_error(error)}}]}
+    do: {:ok, session, events ++ [{:error, {:transport_error, Reason.error_from_mint(error)}}]}
 
   defp websocket_responses([_response | rest], session, events),
     do: websocket_responses(rest, session, events)
 
-  # FrameCheck sees the raw bytes first, since decoding strips the header bits it
-  # judges. A violation fails the connection (RFC 6455 section 7.1.7), so the
-  # rest of the chunk is dropped.
-  defp decode("", session), do: {session, []}
+  defp decode(<<>>, session), do: {session, []}
 
   defp decode(data, session) do
     case FrameCheck.check(session.frame_check, data) do
@@ -184,10 +180,11 @@ defmodule Julep.Session do
 
           {:error, websocket, error} ->
             {%{session | websocket: websocket, frame_check: frame_check},
-             [{:error, {:ws_error, Reason.from_error(error)}}]}
+             [{:error, {:ws_error, Reason.error_from_mint(error)}}]}
         end
 
       {:error, violation} ->
+        # Any violation fails the connection, per RFC 6455 section 7.1.7.
         {session, [{:error, {:ws_error, violation}}]}
     end
   end
@@ -195,8 +192,8 @@ defmodule Julep.Session do
   defp frame_event({:error, reason}), do: {:error, {:ws_error, reason}}
   defp frame_event(frame), do: {:frame, frame}
 
-  # Mint's encoder wants binary payloads and a status code alongside any close
-  # reason.
+  # Mint's encoder expects binary payloads, and a status code alongside any
+  # close reason.
   defp normalize(frame) when frame in [:close, :ping, :pong], do: frame
   defp normalize({:close, code, reason}), do: {:close, code, IO.iodata_to_binary(reason)}
   defp normalize({:close, reason}), do: {:close, 1_000, IO.iodata_to_binary(reason)}

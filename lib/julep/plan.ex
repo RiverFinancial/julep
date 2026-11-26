@@ -26,6 +26,11 @@ defmodule Julep.Plan do
 
   @default_send_timeout :timer.seconds(10)
 
+  @ws_to_http %{
+    :wss => :https,
+    :ws => :http
+  }
+
   @spec new(keyword()) :: t()
   def new(opts) do
     endpoint = Endpoint.new(Keyword.fetch!(opts, :url))
@@ -51,7 +56,7 @@ defmodule Julep.Plan do
 
   @spec dial(t(), timeout :: non_neg_integer(), connect_headers :: headers()) :: dial()
   def dial(%__MODULE__{proxy: nil, endpoint: endpoint} = plan, timeout, _connect_headers) do
-    {mint_scheme(endpoint), endpoint.host, endpoint.port,
+    {@ws_to_http[endpoint.scheme], endpoint.host, endpoint.port,
      [protocols: [:http1], transport_opts: socket_opts(plan, timeout) ++ origin_tls_opts(plan)]}
   end
 
@@ -63,7 +68,7 @@ defmodule Julep.Plan do
          transport_opts: socket_opts(plan, timeout) ++ proxy_tls_opts(proxy)
        ]}
 
-    {mint_scheme(endpoint), endpoint.host, endpoint.port,
+    {@ws_to_http[endpoint.scheme], endpoint.host, endpoint.port,
      [
        protocols: [:http1],
        transport_opts: socket_opts(plan, timeout) ++ origin_tls_opts(plan),
@@ -71,10 +76,6 @@ defmodule Julep.Plan do
        proxy_headers: auth_headers(proxy) ++ headers
      ]}
   end
-
-  @spec upgrade_request(t()) :: Request.t()
-  def upgrade_request(%__MODULE__{endpoint: endpoint}),
-    do: %Request{path: endpoint.path, query: endpoint.query}
 
   @spec upgrade(t(), Request.t()) :: upgrade()
   def upgrade(%__MODULE__{} = plan, %Request{} = request) do
@@ -107,7 +108,4 @@ defmodule Julep.Plan do
 
   defp subprotocol_headers(subprotocols),
     do: [{"sec-websocket-protocol", Enum.join(subprotocols, ", ")}]
-
-  defp mint_scheme(%Endpoint{scheme: :wss}), do: :https
-  defp mint_scheme(%Endpoint{scheme: :ws}), do: :http
 end
