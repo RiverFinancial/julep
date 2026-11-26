@@ -1,0 +1,36 @@
+defmodule Julep.Policy do
+  @moduledoc false
+  # The options the client acts on itself rather than handing to Mint: how long a
+  # connection attempt may take, when to ping, when to recycle an idle connection,
+  # how long a close may take, and how long to wait before reconnecting.
+
+  @enforce_keys [:connect_timeout, :close_timeout, :backoff]
+  defstruct [:connect_timeout, :close_timeout, :keepalive, :idle_timeout, :backoff]
+
+  @type backoff :: (attempt :: pos_integer() -> non_neg_integer())
+
+  @type t :: %__MODULE__{
+          connect_timeout: pos_integer(),
+          close_timeout: pos_integer(),
+          keepalive: pos_integer() | nil,
+          idle_timeout: pos_integer() | nil,
+          backoff: backoff()
+        }
+
+  @spec new(keyword()) :: t()
+  def new(opts) do
+    %__MODULE__{
+      connect_timeout: Keyword.get(opts, :connect_timeout, :timer.seconds(30)),
+      close_timeout: Keyword.get(opts, :close_timeout, :timer.seconds(5)),
+      keepalive: Keyword.get(opts, :keepalive),
+      idle_timeout: Keyword.get(opts, :idle_timeout),
+      backoff: Keyword.get(opts, :backoff, &default_backoff/1)
+    }
+  end
+
+  @spec reconnect_delay(t(), pos_integer()) :: non_neg_integer()
+  def reconnect_delay(%__MODULE__{backoff: backoff}, attempt), do: backoff.(attempt)
+
+  defp default_backoff(attempt),
+    do: min(:timer.seconds(1) * Integer.pow(2, min(attempt - 1, 5)), :timer.seconds(30))
+end
