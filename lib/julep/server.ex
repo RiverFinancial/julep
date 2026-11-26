@@ -405,12 +405,8 @@ defmodule Julep.Server do
     end
   end
 
-  defp transition(%State{phase: from} = state, to) do
-    if not Phase.legal?(from, to),
-      do: raise("illegal transition from #{inspect(from)} to #{inspect(to)}")
-
-    %{state | phase: to}
-  end
+  defp transition(%State{phase: from} = state, to),
+    do: %{state | phase: Phase.transition(from, to)}
 
   defp arm(state, name, time), do: %{state | timers: Timers.arm(state.timers, name, time)}
   defp disarm(state, name), do: %{state | timers: Timers.disarm(state.timers, name)}
