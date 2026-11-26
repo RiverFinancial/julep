@@ -1,21 +1,16 @@
 # Julep
 
-**TODO: Add description**
+WebSocket clients built on [Mint](https://github.com/elixir-mint/mint) and
+[Mint.WebSocket](https://github.com/elixir-mint/mint_web_socket).
+
+Julep is not released yet, and its API may change before 0.1.0.
 
 ## Installation
-
-If [available in Hex](https://hex.pm/docs/publish), the package can be installed
-by adding `julep` to your list of dependencies in `mix.exs`:
 
 ```elixir
 def deps do
   [
-    {:julep, "~> 0.1.0"}
+    {:julep, "~> 0.1"}
   ]
 end
 ```
-
-Documentation can be generated with [ExDoc](https://github.com/elixir-lang/ex_doc)
-and published on [HexDocs](https://hexdocs.pm). Once published, the docs can
-be found at <https://hexdocs.pm/julep>.
-
