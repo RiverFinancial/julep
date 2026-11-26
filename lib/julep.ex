@@ -62,8 +62,14 @@ defmodule Julep do
   @typedoc """
   A frame a client can send.
 
-  `:close` and `{:close, reason}` close with status 1000 (normal closure).
-  `{:close, code, reason}` picks the status code.
+    * `{:text, data}` and `{:binary, data}` carry the application's messages.
+    * `:ping` and `{:ping, data}` ask the server for a pong. The `:keepalive`
+      option sends them on a timer.
+    * `:pong` and `{:pong, data}` answer a ping. Julep answers the server's
+      pings itself, so a client rarely needs to.
+    * `:close` and `{:close, reason}` start the closing handshake with status
+      1000 (normal closure), and `{:close, code, reason}` picks the status
+      code.
   """
   @type frame ::
           {:text, iodata()}
@@ -76,13 +82,76 @@ defmodule Julep do
           | {:close, iodata()}
           | {:close, code :: non_neg_integer(), reason :: iodata()}
 
-  @typedoc "Frames to send after a callback returns, in order."
+  @typedoc """
+  What a callback can ask Julep to do once it returns: send one frame, or a
+  list of frames in order.
+  """
   @type action :: {:send, frame() | [frame()]}
 
+  @typedoc """
+  What `c:handle_connect/1`, `c:handle_frame/2`, `c:handle_cast/2` and
+  `c:handle_info/2` return.
+
+    * `{:noreply, state}` - carries on.
+    * `{:noreply, state, {:send, frame_or_frames}}` - sends them, then carries
+      on.
+    * `{:stop, reason, state}` - stops the client.
+  """
   @type result ::
           {:noreply, state :: term()}
           | {:noreply, state :: term(), action()}
           | {:stop, reason :: term(), state :: term()}
+
+  @typedoc """
+  Why a connection attempt failed or a connection ended.
+
+    * `:connect_timeout` - the attempt took longer than `:connect_timeout`.
+    * `:idle_timeout` - nothing arrived from the server for `:idle_timeout`.
+    * `:remote_close` - the server closed the WebSocket.
+    * `:local_close` - the client sent a close frame and the server answered it.
+    * `:close_timeout` - the client sent a close frame and the server did not
+      answer within `:close_timeout`.
+    * `{:open_error, reason}` - the dial failed, for example with
+      `:econnrefused` or a TLS alert.
+    * `{:tunnel_failed, status}` - the proxy answered the `CONNECT` request
+      with an HTTP status other than 2xx.
+    * `{:tunnel_error, reason}` - the tunnel through the proxy failed for
+      another reason. A `ws://` URL fails with `:plaintext_not_supported`,
+      since only `wss://` URLs can be tunnelled.
+    * `{:upgrade_failed, status}` - the server answered the upgrade with an
+      HTTP status other than 101.
+    * `{:upgrade_error, reason}` - the upgrade failed for another reason.
+    * `{:transport_error, reason}` - the socket failed or closed, or a write
+      blocked for longer than `:send_timeout`.
+    * `{:ws_error, reason}` - the server sent a frame a client must reject.
+  """
+  @type disconnect_reason ::
+          :connect_timeout
+          | :idle_timeout
+          | :remote_close
+          | :local_close
+          | :close_timeout
+          | {:open_error, reason :: term()}
+          | {:tunnel_failed, status :: pos_integer()}
+          | {:tunnel_error, reason :: term()}
+          | {:upgrade_failed, status :: pos_integer()}
+          | {:upgrade_error, reason :: term()}
+          | {:transport_error, reason :: term()}
+          | {:ws_error, reason :: term()}
+
+  @typedoc """
+  Where a client is in its lifecycle.
+
+    * `:initial` - started, not yet connecting.
+    * `:connecting` - dialing the server, or the proxy.
+    * `:upgrading` - waiting for the server to accept the upgrade.
+    * `:connected` - the WebSocket is open.
+    * `:closing` - the client sent a close and is waiting for the server's.
+    * `:reconnecting` - waiting out the backoff delay.
+    * `:closed` - stopping.
+  """
+  @type phase ::
+          :initial | :connecting | :upgrading | :connected | :closing | :reconnecting | :closed
 
   @typedoc """
   The request `c:prepare/3` shapes.
@@ -112,7 +181,8 @@ defmodule Julep do
   Handles a text or binary frame from the server.
 
   Julep answers pings and handles close frames itself, so control frames never
-  reach this callback.
+  reach this callback. Frames that arrive after the client has sent a close are
+  dropped.
   """
   @callback handle_frame({:text | :binary, binary()}, state :: term()) :: result()
 
@@ -121,29 +191,8 @@ defmodule Julep do
 
   Return `{:reconnect, state}` to try again after the backoff delay, or
   `{:stop, reason, state}` to stop the client.
-
-  `reason` is one of:
-
-    * `:connect_timeout` - the attempt took longer than `:connect_timeout`.
-    * `:idle_timeout` - nothing arrived from the server for `:idle_timeout`.
-    * `:remote_close` - the server closed the WebSocket.
-    * `:local_close` - the client sent a close frame and the server answered it.
-    * `:close_timeout` - the client sent a close frame and the server did not
-      answer within `:close_timeout`.
-    * `{:open_error, reason}` - the dial failed, for example with
-      `:econnrefused` or a TLS alert.
-    * `{:tunnel_failed, status}` - the proxy answered the `CONNECT` request
-      with an HTTP status other than 2xx.
-    * `{:tunnel_error, reason}` - the tunnel through the proxy failed for
-      another reason.
-    * `{:upgrade_failed, status}` - the server answered the upgrade with an
-      HTTP status other than 101.
-    * `{:upgrade_error, reason}` - the upgrade failed for another reason.
-    * `{:transport_error, reason}` - the socket failed or closed, or a write
-      blocked for longer than `:send_timeout`.
-    * `{:ws_error, reason}` - the server sent a frame a client must reject.
   """
-  @callback handle_disconnect(reason :: term(), state :: term()) ::
+  @callback handle_disconnect(disconnect_reason(), state :: term()) ::
               {:reconnect, state :: term()} | {:stop, reason :: term(), state :: term()}
 
   @doc """
@@ -202,7 +251,7 @@ defmodule Julep do
           | {:keepalive, pos_integer() | nil}
           | {:idle_timeout, pos_integer() | nil}
           | {:close_timeout, pos_integer()}
-          | {:backoff, (attempt :: pos_integer() -> non_neg_integer())}
+          | {:backoff, (failures :: pos_integer() -> non_neg_integer())}
 
   @options [
     :url,
@@ -222,8 +271,7 @@ defmodule Julep do
   Starts a client process linked to the caller.
 
   Returns as soon as the process has started. The first connection attempt runs
-  in the background, and `c:handle_connect/1` runs when it succeeds. An invalid
-  option raises `ArgumentError` in the caller.
+  in the background, and `c:handle_connect/1` runs when it succeeds.
 
   ## Options
 
@@ -247,9 +295,10 @@ defmodule Julep do
       to `nil`, which never drops an idle connection.
     * `:close_timeout` - how long to wait for the server to answer a close frame
       the client sent, in milliseconds. Defaults to 5 seconds.
-    * `:backoff` - a function from the attempt number, starting at 1, to the
-      delay before reconnecting in milliseconds. Defaults to doubling from one
-      second up to 30 seconds.
+    * `:backoff` - a function from the number of consecutive failures, starting
+      at 1, to the delay before the next attempt in milliseconds. A dropped
+      connection counts as a failure, and a successful connection resets the
+      count. Defaults to doubling from one second up to 30 seconds.
   """
   @spec start_link(module(), [option()]) :: GenServer.on_start()
   def start_link(module, opts) when is_atom(module) and is_list(opts) do
@@ -263,10 +312,8 @@ defmodule Julep do
 
   Returns `{:ok, pid}` once the WebSocket is connected. If the first attempt
   fails, returns `{:error, reason}` with the reason `c:handle_disconnect/2`
-  received, and the client process has stopped normally, so the linked caller
-  survives it. That holds even if `c:handle_disconnect/2` asked to reconnect: a
-  client that should keep retrying until it connects belongs under
-  `start_link/2` instead.
+  received, and stops the client process normally, even if
+  `c:handle_disconnect/2` asked to reconnect.
 
   Takes the options of `start_link/2`, plus `:timeout`, how long to wait in
   milliseconds. It defaults to five seconds beyond `:connect_timeout`, so the
@@ -291,11 +338,12 @@ defmodule Julep do
   Returns `:ok` once the WebSocket is connected, or `{:error, reason}` with the
   reason `c:handle_disconnect/2` received if the attempt fails. While the client
   is neither connected nor connecting, for example between reconnect attempts,
-  it returns `{:error, {:not_connecting, phase}}` at once.
+  it returns `{:error, {:not_connecting, phase}}`, where `phase` is a
+  `t:phase/0`.
 
-  A client started with `start_link/2` whose first attempt fails at once can
-  stop before this call arrives. `connect/2` starts the client and waits for it
-  without that race.
+  A client started with `start_link/2` whose first attempt fails can stop
+  before this call arrives. Use `connect/2` to start the client and wait for it
+  to avoid this.
 
   The default timeout is five seconds beyond the default `:connect_timeout`.
   """

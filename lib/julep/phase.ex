@@ -17,14 +17,7 @@ defmodule Julep.Phase do
   #   connected -> closing         the client sends a close frame
   #   reconnecting -> connecting   the backoff delay has passed
 
-  @type t ::
-          :initial
-          | :connecting
-          | :upgrading
-          | :connected
-          | :closing
-          | :reconnecting
-          | :closed
+  @type t :: Julep.phase()
 
   @transitions %{
     initial: [:connecting],

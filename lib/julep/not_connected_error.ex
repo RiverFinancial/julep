@@ -3,12 +3,12 @@ defmodule Julep.NotConnectedError do
   Raised in a client process when a callback asks to send a frame while the
   WebSocket is not connected.
 
-  Julep raises rather than dropping the frame. The client process crashes, and
-  its supervisor restarts it, so the application recovers from a known state
-  instead of carrying on as if the frame had been sent.
+  `:phase` holds the client's `t:Julep.phase/0` at the time.
   """
 
   defexception [:module, :phase]
+
+  @type t :: %__MODULE__{module: module(), phase: Julep.phase()}
 
   @impl Exception
   def message(%{module: module, phase: phase}),

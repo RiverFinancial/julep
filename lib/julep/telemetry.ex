@@ -19,15 +19,14 @@ defmodule Julep.Telemetry do
     * `[:julep, :connect, :stop]` - the attempt ends.
       * Measurements: `:duration`.
       * Metadata: `:attempt`, and `:result`, which is `:ok` or
-        `{:error, reason}` with the reason `c:Julep.handle_disconnect/2`
-        receives.
+        `{:error, reason}` with a `t:Julep.disconnect_reason/0`.
 
   ## Disconnects
 
     * `[:julep, :disconnect]` - an established connection ends.
       * Measurements: `:duration`, how long it was connected.
-      * Metadata: `:reason`, as `c:Julep.handle_disconnect/2` receives it, and
-        `:action`, which is `{:reconnect, delay}` or `:stop`.
+      * Metadata: `:reason`, a `t:Julep.disconnect_reason/0`, and `:action`,
+        which is `{:reconnect, delay}` or `:stop`.
 
   ## Frames
 

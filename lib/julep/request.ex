@@ -4,12 +4,13 @@ defmodule Julep.Request do
 
   Julep passes one to the optional `c:Julep.prepare/3` callback before every
   connection attempt: for the WebSocket upgrade (`:upgrade`) and, when
-  tunnelling through a proxy, for the `CONNECT` request (`:connect`). The
-  upgrade request starts out with the `path` and `query` of the `:url` option.
+  tunnelling through a proxy, for the `CONNECT` request (`:connect`).
 
-  Return the struct with extra `headers`, such as a signature that has to be
-  fresh on every attempt, or with a new `query` for schemes that sign it. Only
-  the `headers` of a `CONNECT` request are used.
+  The upgrade request starts out with the `path` and `query` of the `:url`
+  option. Additions to `headers`, such as a signature that has to be fresh on
+  every attempt, or a new `query` are passed through.
+
+  Only the `headers` of a `CONNECT` request are used.
   """
 
   @type t :: %__MODULE__{
