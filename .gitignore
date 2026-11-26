@@ -22,3 +22,6 @@ erl_crash.dump
 # Ignore package tarball (built via "mix hex.build").
 julep-*.tar
 
+
+# Dialyzer PLTs (cached separately in CI).
+/priv/plts/

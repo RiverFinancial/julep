@@ -13,6 +13,8 @@ defmodule Julep.MixProject do
       consolidate_protocols: Mix.env() != :test,
       start_permanent: Mix.env() == :prod,
       deps: deps(),
+      aliases: aliases(),
+      dialyzer: [plt_core_path: "priv/plts", plt_local_path: "priv/plts"],
       name: "Julep",
       description:
         "WebSocket clients on Mint: a behaviour with reconnects, keepalive, " <>
@@ -29,7 +31,22 @@ defmodule Julep.MixProject do
   defp elixirc_paths(_env), do: ["lib"]
 
   defp deps do
-    []
+    [
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
+      {:ex_doc, "~> 0.40", only: :dev, runtime: false}
+    ]
+  end
+
+  defp aliases do
+    [
+      lint: [
+        "format --check-formatted",
+        "compile --warnings-as-errors",
+        "credo --strict",
+        "dialyzer"
+      ]
+    ]
   end
 
   defp package do
