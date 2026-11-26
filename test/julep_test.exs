@@ -136,6 +136,25 @@ defmodule JulepTest do
       assert_receive {:frame, :binary, "second"}
     end
 
+    test "delivers frames sent along with the 101, after handle_connect" do
+      start_client(url: ws_url(TestRawServer.start(self(), <<0x81, 5, "early">>)))
+
+      assert_receive message when is_tuple(message) and elem(message, 0) in [:connected, :frame]
+      assert message == {:connected, 1}
+      assert_receive {:frame, :text, "early"}
+    end
+
+    test "disconnects when the server sends a frame a client must reject" do
+      start_client(url: ws_url(TestRawServer.start(self())), on_disconnect: {:stop, :normal})
+      assert_receive {:raw_server, server}
+      assert_receive {:connected, 1}
+
+      send(server, {:send, <<0x81, 0x82, 0::32, "ab">>})
+
+      assert_receive {:disconnected, {:ws_error, :masked_server_frame}}
+      refute_received {:frame, _type, _payload}
+    end
+
     test "answers server pings without passing them to the handler" do
       start_client(url: ws_url(TestServer.start(self(), :manual)))
       assert_receive {:server, server}
