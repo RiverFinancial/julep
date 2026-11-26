@@ -444,6 +444,91 @@ defmodule JulepTest do
     end
   end
 
+  describe "telemetry" do
+    test "spans each connection attempt" do
+      url = ws_url(TestServer.start(self(), :idle))
+      attach([[:julep, :connect, :start], [:julep, :connect, :stop]], url)
+
+      start_client(url: url)
+
+      assert_receive {:telemetry, [:julep, :connect, :start], %{system_time: _time},
+                      %{module: TestClient, attempt: 1}}
+
+      assert_receive {:telemetry, [:julep, :connect, :stop], %{duration: duration},
+                      %{attempt: 1, result: :ok}}
+
+      assert duration >= 0
+    end
+
+    test "numbers consecutive failed attempts" do
+      url = ws_url(TestServer.free_port())
+      attach([[:julep, :connect, :start]], url)
+
+      start_client(url: url)
+
+      assert_receive {:telemetry, [:julep, :connect, :start], _measurements, %{attempt: 1}}
+      assert_receive {:telemetry, [:julep, :connect, :start], _measurements, %{attempt: 2}}
+    end
+
+    test "numbers attempts from 1 again after a dropped connection" do
+      url = ws_url(TestServer.start(self(), :manual))
+      attach([[:julep, :connect, :start]], url)
+      start_client(url: url)
+      assert_receive {:telemetry, [:julep, :connect, :start], _measurements, %{attempt: 1}}
+      assert_receive {:server, server}
+
+      send(server, :close)
+
+      assert_receive {:telemetry, [:julep, :connect, :start], _measurements, %{attempt: attempt}}
+      assert attempt == 1
+    end
+
+    test "reports a failed attempt with its reason" do
+      url = ws_url(TestServer.free_port())
+      attach([[:julep, :connect, :stop]], url)
+
+      start_client(url: url, on_disconnect: {:stop, :normal})
+
+      assert_receive {:telemetry, [:julep, :connect, :stop], _measurements,
+                      %{result: {:error, {:open_error, :econnrefused}}}}
+    end
+
+    test "reports a dropped connection with how long it lasted and what comes next" do
+      url = ws_url(TestServer.start(self(), :manual))
+      attach([[:julep, :disconnect]], url)
+      start_client(url: url)
+      assert_receive {:server, server}
+
+      send(server, :close)
+
+      assert_receive {:telemetry, [:julep, :disconnect], %{duration: duration},
+                      %{reason: :remote_close, action: {:reconnect, 0}}}
+
+      assert duration >= 0
+    end
+
+    test "reports frames by type and payload size" do
+      url = ws_url(TestServer.start(self(), :echo))
+      attach([[:julep, :frame, :sent], [:julep, :frame, :received]], url)
+      client = start_client(url: url)
+      assert_receive {:connected, 1}
+
+      GenServer.cast(client, {:send, {:text, "hello"}})
+
+      assert_receive {:telemetry, [:julep, :frame, :sent], %{size: 5}, %{type: :text}}
+      assert_receive {:telemetry, [:julep, :frame, :received], %{size: 5}, %{type: :text}}
+    end
+
+    test "reports the URL without its query" do
+      url = ws_url(TestServer.start(self(), :idle))
+      attach([[:julep, :connect, :start]], url)
+
+      start_client(url: url <> "?sig=secret")
+
+      assert_receive {:telemetry, [:julep, :connect, :start], _measurements, %{url: ^url}}
+    end
+  end
+
   describe "connect/2" do
     test "returns the client once it is connected" do
       port = TestServer.start(self(), :echo)
@@ -525,6 +610,19 @@ defmodule JulepTest do
   end
 
   defp unique_name, do: :"julep_test_#{System.unique_integer([:positive])}"
+
+  # Handlers are global and tests run concurrently, so forward only the events
+  # from this test's own server.
+  defp attach(events, url) do
+    id = make_ref()
+    :ok = :telemetry.attach_many(id, events, &__MODULE__.forward_telemetry/4, {self(), url})
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  def forward_telemetry(event, measurements, %{url: url} = metadata, {test, url}),
+    do: send(test, {:telemetry, event, measurements, metadata})
+
+  def forward_telemetry(_event, _measurements, _metadata, _config), do: :ok
 
   # Monitoring a name nobody holds yields an immediate :noproc DOWN.
   defp assert_stopped(name) do

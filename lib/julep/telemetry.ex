@@ -1,0 +1,88 @@
+defmodule Julep.Telemetry do
+  @moduledoc """
+  Telemetry events emitted by Julep clients.
+
+  Every event's metadata includes `:module`, the client module, and `:url`, the
+  URL the client connects to without its query, since a query can carry a
+  signature. No event carries a frame's payload.
+
+  Durations are in native time units; convert them with
+  `System.convert_time_unit/3`.
+
+  ## Connection attempts
+
+    * `[:julep, :connect, :start]` - a connection attempt begins.
+      * Measurements: `:system_time` and `:monotonic_time`.
+      * Metadata: `:attempt`, the attempt number since the last successful
+        connection, starting at 1.
+
+    * `[:julep, :connect, :stop]` - the attempt ends.
+      * Measurements: `:duration` and `:monotonic_time`.
+      * Metadata: `:attempt`, and `:result`, which is `:ok` or
+        `{:error, reason}` with the reason `c:Julep.handle_disconnect/2`
+        receives.
+
+  ## Disconnects
+
+    * `[:julep, :disconnect]` - an established connection ends.
+      * Measurements: `:duration`, how long it was connected.
+      * Metadata: `:reason`, as `c:Julep.handle_disconnect/2` receives it, and
+        `:action`, which is `{:reconnect, delay}` or `:stop`.
+
+  ## Frames
+
+    * `[:julep, :frame, :received]` and `[:julep, :frame, :sent]` - a frame
+      arrives or is written, control frames included.
+      * Measurements: `:size`, the payload's length in bytes.
+      * Metadata: `:type`, such as `:text`, `:binary`, `:ping` or `:close`.
+  """
+
+  @doc false
+  @spec connect_start(map(), pos_integer()) :: integer()
+  def connect_start(metadata, attempt) do
+    now = System.monotonic_time()
+
+    :telemetry.execute(
+      [:julep, :connect, :start],
+      %{system_time: System.system_time(), monotonic_time: now},
+      Map.put(metadata, :attempt, attempt)
+    )
+
+    now
+  end
+
+  @doc false
+  @spec connect_stop(map(), integer(), pos_integer(), :ok | {:error, term()}) :: integer()
+  def connect_stop(metadata, started, attempt, result) do
+    now = System.monotonic_time()
+
+    :telemetry.execute(
+      [:julep, :connect, :stop],
+      %{duration: now - started, monotonic_time: now},
+      Map.merge(metadata, %{attempt: attempt, result: result})
+    )
+
+    now
+  end
+
+  @doc false
+  @spec disconnect(map(), integer(), term(), {:reconnect, non_neg_integer()} | :stop) :: :ok
+  def disconnect(metadata, connected, reason, action) do
+    :telemetry.execute(
+      [:julep, :disconnect],
+      %{duration: System.monotonic_time() - connected},
+      Map.merge(metadata, %{reason: reason, action: action})
+    )
+  end
+
+  @doc false
+  @spec frame(:sent | :received, map(), term()) :: :ok
+  def frame(direction, metadata, frame) do
+    {type, size} = describe(frame)
+    :telemetry.execute([:julep, :frame, direction], %{size: size}, Map.put(metadata, :type, type))
+  end
+
+  defp describe(type) when is_atom(type), do: {type, 0}
+  defp describe({:close, _code, reason}), do: {:close, IO.iodata_length(reason)}
+  defp describe({type, payload}), do: {type, IO.iodata_length(payload)}
+end

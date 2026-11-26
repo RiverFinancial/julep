@@ -11,6 +11,7 @@ defmodule Julep.Server do
   require Mint.HTTP
 
   alias Julep.Dialer
+  alias Julep.Endpoint
   alias Julep.Handler
   alias Julep.NotConnectedError
   alias Julep.Phase
@@ -18,6 +19,7 @@ defmodule Julep.Server do
   alias Julep.Policy
   alias Julep.Request
   alias Julep.Session
+  alias Julep.Telemetry
   alias Julep.Timers
   alias Julep.Waiters
 
@@ -27,30 +29,41 @@ defmodule Julep.Server do
 
   defmodule State do
     @moduledoc false
+    # `attempt` numbers connection attempts since the last success, for
+    # telemetry. `failures` counts disconnects since then, for backoff: a dropped
+    # connection is a failure but not an attempt, so the two differ by one after
+    # a drop. `since` is when the current attempt started, or when the connection
+    # was established once connected.
 
-    @enforce_keys [:handler, :plan, :policy]
+    @enforce_keys [:handler, :plan, :policy, :metadata]
     defstruct [
       :handler,
       :plan,
       :policy,
+      :metadata,
       :dial,
       :session,
+      :since,
       phase: :initial,
       timers: %{},
       waiters: %Julep.Waiters{},
-      attempt: 0
+      attempt: 0,
+      failures: 0
     ]
 
     @type t :: %__MODULE__{
             handler: Julep.Handler.t(),
             plan: Julep.Plan.t(),
             policy: Julep.Policy.t(),
+            metadata: %{module: module(), url: String.t()},
             dial: Julep.Dialer.t() | nil,
             session: Julep.Session.t() | nil,
+            since: integer() | nil,
             phase: Julep.Phase.t(),
             timers: Julep.Timers.t(),
             waiters: Julep.Waiters.t(),
-            attempt: non_neg_integer()
+            attempt: non_neg_integer(),
+            failures: non_neg_integer()
           }
   end
 
@@ -60,6 +73,7 @@ defmodule Julep.Server do
       handler: Handler.init(module, arg),
       plan: plan,
       policy: policy,
+      metadata: %{module: module, url: Endpoint.url_without_query(plan.endpoint)},
       waiters: Waiters.new(starter)
     }
 
@@ -183,7 +197,8 @@ defmodule Julep.Server do
       handler_state: state.handler.state,
       phase: state.phase,
       attempt: state.attempt,
-      url: "#{endpoint.scheme}://#{endpoint.host}:#{endpoint.port}#{endpoint.path}",
+      failures: state.failures,
+      url: Endpoint.url_without_query(endpoint),
       proxy: proxy && "#{proxy.scheme}://#{proxy.host}:#{proxy.port}"
     }
   end
@@ -197,8 +212,11 @@ defmodule Julep.Server do
 
   defp connect(state) do
     timeout = state.policy.connect_timeout
+    attempt = state.attempt + 1
+    since = Telemetry.connect_start(state.metadata, attempt)
     dial = Dialer.start(Plan.dial(state.plan, timeout, connect_headers(state)), timeout)
-    {:noreply, %{state | dial: dial} |> arm(:connect, timeout) |> transition(:connecting)}
+    state = %{state | dial: dial, since: since, attempt: attempt}
+    {:noreply, state |> arm(:connect, timeout) |> transition(:connecting)}
   end
 
   # prepare/3 runs here, in the client process like every other callback, rather
@@ -223,6 +241,8 @@ defmodule Julep.Server do
         else: state
 
     Enum.reduce_while(events, {:noreply, state}, fn event, {:noreply, state} ->
+      with {:frame, frame} <- event, do: Telemetry.frame(:received, state.metadata, frame)
+
       case handle_event(event, state) do
         {:noreply, %State{phase: phase} = state} when is_upgraded(phase) ->
           {:cont, {:noreply, state}}
@@ -234,13 +254,20 @@ defmodule Julep.Server do
   end
 
   defp handle_event(:upgraded, %State{phase: :upgrading} = state) do
+    since = Telemetry.connect_stop(state.metadata, state.since, state.attempt, :ok)
+
     state =
       state
       |> transition(:connected)
       |> disarm(:connect)
       |> arm(:idle, state.policy.idle_timeout)
       |> arm(:keepalive, state.policy.keepalive)
-      |> Map.merge(%{attempt: 0, waiters: Waiters.resolve(state.waiters, :ok)})
+      |> Map.merge(%{
+        attempt: 0,
+        failures: 0,
+        since: since,
+        waiters: Waiters.resolve(state.waiters, :ok)
+      })
 
     apply_handler(state, Handler.handle_connect(state.handler))
   end
@@ -282,8 +309,12 @@ defmodule Julep.Server do
 
   defp send_frames([frame | frames], %State{phase: :connected} = state) do
     case Session.send_frame(state.session, frame) do
-      {:ok, session} -> send_frames(frames, track_close(%{state | session: session}, frame))
-      {:error, session, reason} -> disconnect(reason, %{state | session: session})
+      {:ok, session} ->
+        Telemetry.frame(:sent, state.metadata, frame)
+        send_frames(frames, track_close(%{state | session: session}, frame))
+
+      {:error, session, reason} ->
+        disconnect(reason, %{state | session: session})
     end
   end
 
@@ -305,12 +336,21 @@ defmodule Julep.Server do
   # does not depend on the write.
   defp send_control(frame, state) do
     case Session.send_frame(state.session, frame) do
-      {:ok, session} -> %{state | session: session}
-      {:error, session, _reason} -> %{state | session: session}
+      {:ok, session} ->
+        Telemetry.frame(:sent, state.metadata, frame)
+        %{state | session: session}
+
+      {:error, session, _reason} ->
+        %{state | session: session}
     end
   end
 
   defp disconnect(reason, state) do
+    phase = state.phase
+
+    if is_connecting(phase),
+      do: Telemetry.connect_stop(state.metadata, state.since, state.attempt, {:error, reason})
+
     Session.close(state.session)
 
     state = %{
@@ -318,12 +358,13 @@ defmodule Julep.Server do
       | dial: Dialer.cancel(state.dial),
         session: nil,
         timers: Timers.disarm(state.timers),
-        attempt: state.attempt + 1
+        failures: state.failures + 1
     }
 
     case Handler.handle_disconnect(state.handler, reason) do
       {handler, :reconnect} ->
-        delay = Policy.reconnect_delay(state.policy, state.attempt)
+        delay = Policy.reconnect_delay(state.policy, state.failures)
+        report_drop(phase, state, reason, {:reconnect, delay})
         waiters = Waiters.resolve(state.waiters, {:error, reason})
 
         state =
@@ -334,9 +375,15 @@ defmodule Julep.Server do
         {:noreply, state}
 
       {handler, {:stop, stop_reason}} ->
+        report_drop(phase, state, reason, :stop)
         stop(%{state | handler: handler}, stop_reason, reason)
     end
   end
+
+  defp report_drop(phase, state, reason, action) when is_upgraded(phase),
+    do: Telemetry.disconnect(state.metadata, state.since, reason, action)
+
+  defp report_drop(_phase, _state, _reason, _action), do: :ok
 
   # A caller waiting on this attempt gets the failure as its reply, and the stop
   # is then :normal so a linked caller is not killed before it reads it.

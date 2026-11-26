@@ -31,4 +31,15 @@ defmodule Julep.Endpoint do
               "expected a ws:// or wss:// URL with a host, got a #{inspect(scheme)} URL"
     end
   end
+
+  # For logs and telemetry, where a signed query must not appear.
+  @spec url_without_query(t()) :: String.t()
+  def url_without_query(%__MODULE__{} = endpoint) do
+    URI.to_string(%URI{
+      scheme: Atom.to_string(endpoint.scheme),
+      host: endpoint.host,
+      port: endpoint.port,
+      path: endpoint.path
+    })
+  end
 end
