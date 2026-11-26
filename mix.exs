@@ -16,9 +16,7 @@ defmodule Julep.MixProject do
       aliases: aliases(),
       dialyzer: [plt_core_path: "priv/plts", plt_local_path: "priv/plts"],
       name: "Julep",
-      description:
-        "WebSocket clients on Mint: a behaviour with reconnects, keepalive, " <>
-          "idle recycling and HTTP CONNECT proxy tunnelling.",
+      description: "WebSocket clients built on Mint 🌱",
       source_url: @source_url,
       package: package(),
       docs: docs()
