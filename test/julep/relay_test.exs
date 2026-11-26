@@ -57,7 +57,7 @@ defmodule Julep.RelayTest do
   end
 
   test "stops when its owner exits" do
-    owner = spawn(fn -> forward(self()) end)
+    owner = spawn(fn -> Process.sleep(:infinity) end)
     {:ok, client} = Relay.start_link(url: url(TestServer.start(self(), :idle)), owner: owner)
     ref = Process.monitor(client)
 
