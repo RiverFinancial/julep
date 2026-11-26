@@ -33,7 +33,7 @@ defmodule Julep.Plan do
 
   @spec new(keyword()) :: t()
   def new(opts) do
-    endpoint = Endpoint.new(Keyword.fetch!(opts, :url))
+    {:ok, endpoint} = Endpoint.new(Keyword.fetch!(opts, :url))
     proxy = Keyword.get(opts, :proxy)
 
     # Mint's public API only tunnels TLS destinations through CONNECT; plaintext

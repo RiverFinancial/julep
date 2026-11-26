@@ -8,6 +8,17 @@ defmodule Julep.PlanTest do
   @timeout 1_000
 
   describe "new/1" do
+    test "rejects a URL that is not ws:// or wss:// with a host" do
+      assert_raise MatchError, fn -> Plan.new(url: "https://origin/ws") end
+      assert_raise MatchError, fn -> Plan.new(url: "wss:///ws") end
+    end
+
+    test "keeps the URL out of the error so a signed query cannot leak" do
+      error = assert_raise MatchError, fn -> Plan.new(url: "https://origin/?sig=secret") end
+
+      refute Exception.message(error) =~ "secret"
+    end
+
     test "rejects a proxy for a ws:// URL" do
       assert_raise ArgumentError, ~r/wss/, fn ->
         Plan.new(url: "ws://origin/ws", proxy: proxy())
