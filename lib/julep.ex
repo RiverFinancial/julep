@@ -1,18 +1,199 @@
 defmodule Julep do
   @moduledoc """
-  Documentation for `Julep`.
+  A behaviour for WebSocket clients built on Mint and Mint.WebSocket.
+
+  A module that calls `use Julep` runs as a process that owns one WebSocket
+  connection for its whole life. Julep dials the server, optionally through an
+  HTTP proxy, upgrades the connection, answers pings and reconnects when the
+  connection drops. The module decides what happens to frames and lifecycle
+  events by implementing callbacks shaped like a GenServer's.
+
+      defmodule MyApp.Ticker do
+        use Julep
+
+        def start_link(url), do: Julep.start_link(__MODULE__, url: url)
+
+        @impl Julep
+        def init(_arg), do: {:ok, %{}}
+
+        @impl Julep
+        def handle_connect(state),
+          do: {:noreply, state, {:send, {:text, ~s({"subscribe":"ticker"})}}}
+
+        @impl Julep
+        def handle_frame({:text, json}, state) do
+          IO.puts(json)
+          {:noreply, state}
+        end
+
+        @impl Julep
+        def handle_disconnect(_reason, state), do: {:reconnect, state}
+      end
+
+  ## Callbacks
+
+  `c:init/1`, `c:handle_frame/2` and `c:handle_disconnect/2` are required.
+  `use Julep` provides the others. The defaults do nothing, except
+  `c:handle_call/3`, which stops the client with `{:bad_call, request}` as a
+  GenServer would.
+
+  ## Return values
+
+  `c:handle_connect/1`, `c:handle_frame/2`, `c:handle_cast/2` and
+  `c:handle_info/2` return one of:
+
+    * `{:noreply, state}` to carry on.
+    * `{:noreply, state, {:send, frames}}` to send a frame, or a list of frames
+      in order, then carry on.
+    * `{:stop, reason, state}` to stop the client.
+
+  `c:handle_call/3` returns `{:reply, reply, state}` or `{:noreply, state}`,
+  either optionally followed by `{:send, frames}`, or `{:stop, reason, reply,
+  state}` or `{:stop, reason, state}`.
+
+  `c:handle_disconnect/2` returns `{:reconnect, state}` to try again after the
+  backoff delay, or `{:stop, reason, state}`.
   """
+
+  alias Julep.Request
+
+  @typedoc """
+  A frame a client can send.
+
+  `:close` and `{:close, reason}` close with status 1000 (normal closure).
+  `{:close, code, reason}` picks the status code.
+  """
+  @type frame ::
+          {:text, iodata()}
+          | {:binary, iodata()}
+          | :ping
+          | {:ping, iodata()}
+          | :pong
+          | {:pong, iodata()}
+          | :close
+          | {:close, iodata()}
+          | {:close, code :: non_neg_integer(), reason :: iodata()}
+
+  @typedoc "Frames to send after a callback returns, in order."
+  @type send_frames :: {:send, frame() | [frame()]}
+
+  @type result ::
+          {:noreply, state :: term()}
+          | {:noreply, state :: term(), send_frames()}
+          | {:stop, reason :: term(), state :: term()}
+
+  @typedoc """
+  The request `c:prepare/3` shapes.
+
+    * `:upgrade` - the WebSocket upgrade request.
+    * `:connect` - the `CONNECT` request that opens a tunnel through a proxy.
+  """
+  @type stage :: :upgrade | :connect
 
   @doc """
-  Hello world.
+  Builds the initial state from the `:arg` option.
 
-  ## Examples
-
-      iex> Julep.hello()
-      :world
-
+  Runs in the client process before the first connection attempt.
   """
-  def hello do
-    :world
+  @callback init(arg :: term()) :: {:ok, state :: term()}
+
+  @doc """
+  Runs when the WebSocket upgrade succeeds, before any frame from the server is
+  handled.
+
+  This is the place to send a subscription or an authentication frame, since it
+  runs again after every reconnect.
+  """
+  @callback handle_connect(state :: term()) :: result()
+
+  @doc """
+  Handles a text or binary frame from the server.
+
+  Julep answers pings and handles close frames itself, so control frames never
+  reach this callback.
+  """
+  @callback handle_frame({:text | :binary, binary()}, state :: term()) :: result()
+
+  @doc """
+  Runs when a connection attempt fails or an established connection drops.
+
+  Return `{:reconnect, state}` to try again after the backoff delay, or
+  `{:stop, reason, state}` to stop the client.
+  """
+  @callback handle_disconnect(reason :: term(), state :: term()) ::
+              {:reconnect, state :: term()} | {:stop, reason :: term(), state :: term()}
+
+  @doc """
+  Handles a call to the client process, as in `c:GenServer.handle_call/3`.
+  """
+  @callback handle_call(request :: term(), GenServer.from(), state :: term()) ::
+              {:reply, reply :: term(), state :: term()}
+              | {:reply, reply :: term(), state :: term(), send_frames()}
+              | {:noreply, state :: term()}
+              | {:noreply, state :: term(), send_frames()}
+              | {:stop, reason :: term(), reply :: term(), state :: term()}
+              | {:stop, reason :: term(), state :: term()}
+
+  @doc """
+  Handles a cast to the client process, as in `c:GenServer.handle_cast/2`.
+  """
+  @callback handle_cast(request :: term(), state :: term()) :: result()
+
+  @doc """
+  Handles any other message to the client process.
+
+  Julep's own messages, including socket traffic and timers, never reach this
+  callback.
+  """
+  @callback handle_info(msg :: term(), state :: term()) :: result()
+
+  @doc """
+  Runs when the client stops, before the connection is closed.
+  """
+  @callback terminate(reason :: term(), state :: term()) :: term()
+
+  @doc """
+  Shapes the request for `stage` before every connection attempt.
+
+  See `Julep.Request`.
+  """
+  @callback prepare(stage(), Request.t(), state :: term()) :: Request.t()
+
+  @optional_callbacks handle_connect: 1,
+                      handle_call: 3,
+                      handle_cast: 2,
+                      handle_info: 2,
+                      terminate: 2,
+                      prepare: 3
+
+  defmacro __using__(_opts) do
+    quote do
+      @behaviour Julep
+
+      @impl Julep
+      def handle_connect(state), do: {:noreply, state}
+
+      @impl Julep
+      def handle_call(request, _from, state), do: {:stop, {:bad_call, request}, state}
+
+      @impl Julep
+      def handle_cast(_request, state), do: {:noreply, state}
+
+      @impl Julep
+      def handle_info(_msg, state), do: {:noreply, state}
+
+      @impl Julep
+      def terminate(_reason, _state), do: :ok
+
+      @impl Julep
+      def prepare(_stage, request, _state), do: request
+
+      defoverridable handle_connect: 1,
+                     handle_call: 3,
+                     handle_cast: 2,
+                     handle_info: 2,
+                     terminate: 2,
+                     prepare: 3
+    end
   end
 end
