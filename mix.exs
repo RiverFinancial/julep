@@ -44,7 +44,9 @@ defmodule Julep.MixProject do
     [
       lint: [
         "format --check-formatted",
+        "deps.unlock --check-unused",
         "compile --warnings-as-errors",
+        "xref graph --format cycles --label compile-connected --fail-above 0",
         "credo --strict",
         "dialyzer"
       ]
