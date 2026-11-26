@@ -70,9 +70,15 @@ defmodule Julep.Dialer do
   defp open({scheme, host, port, opts}) do
     case Mint.HTTP.connect(scheme, host, port, opts) do
       {:ok, conn} -> {:ok, conn}
-      {:error, error} -> {:error, {:open_error, Reason.from_error(error)}}
+      {:error, error} -> {:error, open_error(Reason.from_error(error))}
     end
   end
+
+  # Mint nests errors from the CONNECT exchange under {:proxy, reason}. A TLS
+  # failure on either leg is a plain transport error and stays an :open_error.
+  defp open_error({:proxy, {:unexpected_status, status}}), do: {:tunnel_failed, status}
+  defp open_error({:proxy, reason}), do: {:tunnel_error, reason}
+  defp open_error(reason), do: {:open_error, reason}
 
   defp hand_over(conn, pid) do
     with {:ok, conn} <- Mint.HTTP.set_mode(conn, :passive),

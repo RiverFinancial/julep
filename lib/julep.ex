@@ -132,6 +132,10 @@ defmodule Julep do
       answer within `:close_timeout`.
     * `{:open_error, reason}` - the dial failed, for example with
       `:econnrefused` or a TLS alert.
+    * `{:tunnel_failed, status}` - the proxy answered the `CONNECT` request
+      with an HTTP status other than 2xx.
+    * `{:tunnel_error, reason}` - the tunnel through the proxy failed for
+      another reason.
     * `{:upgrade_failed, status}` - the server answered the upgrade with an
       HTTP status other than 101.
     * `{:upgrade_error, reason}` - the upgrade failed for another reason.
@@ -190,6 +194,7 @@ defmodule Julep do
           | {:arg, term()}
           | {:name, GenServer.name()}
           | {:tls_opts, keyword()}
+          | {:proxy, Julep.Proxy.t() | nil}
           | {:subprotocols, [String.t()]}
           | {:connect_timeout, pos_integer()}
           | {:send_timeout, pos_integer()}
@@ -202,6 +207,7 @@ defmodule Julep do
     :url,
     :arg,
     :tls_opts,
+    :proxy,
     :subprotocols,
     :connect_timeout,
     :send_timeout,
@@ -225,6 +231,8 @@ defmodule Julep do
     * `:name` - registers the process, as for `GenServer.start_link/3`.
     * `:tls_opts` - TLS options for a `wss://` server, merged over Mint's
       defaults, which verify the server against the system trust store.
+    * `:proxy` - a `Julep.Proxy` to tunnel through. Only `wss://` URLs can be
+      proxied. Defaults to `nil`, which connects directly.
     * `:subprotocols` - WebSocket subprotocols to request, most preferred first.
     * `:connect_timeout` - how long a connection attempt may take, from the
       dial to the end of the upgrade, in milliseconds. Defaults to 30 seconds.

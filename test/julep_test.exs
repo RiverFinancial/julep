@@ -4,7 +4,9 @@ defmodule JulepTest do
   import ExUnit.CaptureLog
 
   alias Julep.NotConnectedError
+  alias Julep.Proxy
   alias Julep.TestClient
+  alias Julep.TestProxy
   alias Julep.TestRawServer
   alias Julep.TestServer
 
@@ -180,6 +182,134 @@ defmodule JulepTest do
     end
   end
 
+  describe "proxies" do
+    test "tunnels wss through an http proxy" do
+      {origin, cacerts} = TestServer.start_tls(self(), :echo)
+      proxy = proxy("http://127.0.0.1:#{TestProxy.start(self())}")
+
+      client = start_client(url: wss_url(origin), proxy: proxy, tls_opts: [cacerts: cacerts])
+
+      assert_receive {:proxy_connect, host_port, _headers}
+      assert host_port == "localhost:#{origin}"
+      assert_receive {:connected, 1}
+      GenServer.cast(client, {:send, {:text, "through"}})
+      assert_receive {:frame, :text, "through"}
+    end
+
+    test "tunnels through an https proxy verified apart from the origin" do
+      {origin, origin_cacerts} = TestServer.start_tls(self(), :echo)
+      {proxy_port, proxy_cacerts} = TestProxy.start_tls(self())
+      proxy = proxy("https://localhost:#{proxy_port}", tls_opts: [cacerts: proxy_cacerts])
+
+      start_client(url: wss_url(origin), proxy: proxy, tls_opts: [cacerts: origin_cacerts])
+
+      assert_receive {:proxy_connect, _host_port, _headers}
+      assert_receive {:connected, 1}
+    end
+
+    test "sends proxy credentials and prepared headers on the CONNECT request only" do
+      {origin, cacerts} = TestServer.start_tls(self(), :idle)
+      proxy = proxy("http://user:p%40ss@127.0.0.1:#{TestProxy.start(self())}")
+
+      client =
+        start_client(
+          url: wss_url(origin),
+          proxy: proxy,
+          tls_opts: [cacerts: cacerts],
+          connect_header: {"x-proxy-trace", "1"}
+        )
+
+      assert_receive {:connect_prepared_in, ^client}
+      assert_receive {:proxy_connect, _host_port, connect_headers}
+      # Hardcoded Base64 of "user:p@ss", so a mirrored encoding bug cannot pass.
+      assert {"proxy-authorization", "Basic dXNlcjpwQHNz"} in connect_headers
+      assert {"x-proxy-trace", "1"} in connect_headers
+      assert_receive {:upgrade, _query, upgrade_headers}
+      refute Map.has_key?(upgrade_headers, "proxy-authorization")
+      refute Map.has_key?(upgrade_headers, "x-proxy-trace")
+    end
+
+    test "reports a refused CONNECT as tunnel_failed" do
+      proxy = proxy("http://127.0.0.1:#{TestProxy.start(self(), {:reject, 407})}")
+
+      start_client(
+        url: wss_url(TestServer.free_port()),
+        proxy: proxy,
+        on_disconnect: {:stop, :normal}
+      )
+
+      assert_receive {:disconnected, {:tunnel_failed, 407}}
+    end
+
+    @tag :capture_log
+    test "rejects an https proxy outside the trust store before CONNECT" do
+      {proxy_port, _cacerts} = TestProxy.start_tls(self())
+
+      start_client(
+        url: wss_url(TestServer.free_port()),
+        proxy: proxy("https://localhost:#{proxy_port}"),
+        on_disconnect: {:stop, :normal}
+      )
+
+      assert_receive {:disconnected, {:open_error, {:tls_alert, _alert}}}
+      refute_received {:proxy_connect, _host_port, _headers}
+    end
+
+    @tag :capture_log
+    test "rejects an https proxy whose certificate names another host" do
+      {proxy_port, cacerts} = TestProxy.start_tls(self())
+
+      start_client(
+        url: wss_url(TestServer.free_port()),
+        proxy: proxy("https://127.0.0.1:#{proxy_port}", tls_opts: [cacerts: cacerts]),
+        on_disconnect: {:stop, :normal}
+      )
+
+      assert_receive {:disconnected, {:open_error, {:tls_alert, _alert}}}
+      refute_received {:proxy_connect, _host_port, _headers}
+    end
+
+    @tag :capture_log
+    test "does not extend trust in the proxy to the origin" do
+      {origin, _origin_cacerts} = TestServer.start_tls(self(), :idle)
+      {proxy_port, proxy_cacerts} = TestProxy.start_tls(self())
+      proxy = proxy("https://localhost:#{proxy_port}", tls_opts: [cacerts: proxy_cacerts])
+
+      start_client(url: wss_url(origin), proxy: proxy, on_disconnect: {:stop, :normal})
+
+      assert_receive {:proxy_connect, _host_port, _headers}
+      assert_receive {:disconnected, {:open_error, {:tls_alert, _alert}}}
+      refute_received {:upgrade, _query, _headers}
+    end
+
+    test "drops a malformed CONNECT header's value from the disconnect reason" do
+      start_client(
+        url: wss_url(TestServer.free_port()),
+        proxy: proxy("http://127.0.0.1:#{TestProxy.start(self())}"),
+        connect_header: {"proxy-authorization", "Basic secret\r\n"},
+        on_disconnect: {:stop, :normal}
+      )
+
+      # Full equality proves the credential itself is gone.
+      assert_receive {:disconnected, reason}
+      assert reason == {:tunnel_error, {:invalid_header_value, "proxy-authorization"}}
+    end
+
+    test "sends keepalive pings through the tunnel" do
+      {origin, cacerts} = TestServer.start_tls(self(), :idle)
+      proxy = proxy("http://127.0.0.1:#{TestProxy.start(self())}")
+
+      start_client(
+        url: wss_url(origin),
+        proxy: proxy,
+        tls_opts: [cacerts: cacerts],
+        keepalive: 10
+      )
+
+      assert_receive :server_pinged
+    end
+  end
+
   describe "keepalive and idle" do
     test "pings the server at the keepalive interval" do
       start_client(url: ws_url(TestServer.start(self(), :idle)), keepalive: 10)
@@ -315,7 +445,7 @@ defmodule JulepTest do
   end
 
   defp start_client(opts) do
-    {client_opts, opts} = Keyword.split(opts, [:on_disconnect, :header])
+    {client_opts, opts} = Keyword.split(opts, [:on_disconnect, :header, :connect_header])
     opts = Keyword.put_new(opts, :backoff, fn _attempt -> 0 end)
     {:ok, client} = Julep.start_link(TestClient, [arg: [test: self()] ++ client_opts] ++ opts)
     on_exit(fn -> stop(client) end)
@@ -327,6 +457,11 @@ defmodule JulepTest do
     GenServer.stop(client, :normal, 1_000)
   catch
     :exit, _reason -> :ok
+  end
+
+  defp proxy(url, opts \\ []) do
+    {:ok, proxy} = Proxy.new(url, opts)
+    proxy
   end
 
   defp ws_url(port), do: "ws://127.0.0.1:#{port}/ws"

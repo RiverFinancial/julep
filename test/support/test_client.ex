@@ -5,8 +5,12 @@ defmodule Julep.TestClient do
   # Its :arg is a keyword list:
   #   :test          - the pid to report to (required)
   #   :on_disconnect - :reconnect (default) or {:stop, reason}
-  #   :header        - {name, value} to add to the upgrade request, or
-  #                    {:fresh, name} for a new value on every attempt
+  #   :header         - {name, value} to add to the upgrade request, or
+  #                     {:fresh, name} for a new value on every attempt
+  #   :connect_header - {name, value} to add to the proxy's CONNECT request
+  #
+  # It reports {:connect_prepared_in, pid} for the process prepare(:connect, ...)
+  # ran in.
 
   use Julep
 
@@ -17,6 +21,7 @@ defmodule Julep.TestClient do
        test: Keyword.fetch!(opts, :test),
        on_disconnect: Keyword.get(opts, :on_disconnect, :reconnect),
        header: Keyword.get(opts, :header),
+       connect_header: Keyword.get(opts, :connect_header),
        connects: 0
      }}
   end
@@ -69,6 +74,15 @@ defmodule Julep.TestClient do
 
   def prepare(:upgrade, request, %{header: {name, value}}),
     do: %{request | headers: [{name, value} | request.headers]}
+
+  def prepare(:connect, request, state) do
+    send(state.test, {:connect_prepared_in, self()})
+
+    case state.connect_header do
+      {name, value} -> %{request | headers: [{name, value} | request.headers]}
+      nil -> request
+    end
+  end
 
   def prepare(_stage, request, _state), do: request
 end

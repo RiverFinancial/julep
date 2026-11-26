@@ -16,6 +16,7 @@ defmodule Julep.Server do
   alias Julep.Phase
   alias Julep.Plan
   alias Julep.Policy
+  alias Julep.Request
   alias Julep.Session
   alias Julep.Timers
 
@@ -164,8 +165,16 @@ defmodule Julep.Server do
 
   defp connect(state) do
     timeout = state.policy.connect_timeout
-    dial = Dialer.start(Plan.dial(state.plan, timeout, []), timeout)
+    dial = Dialer.start(Plan.dial(state.plan, timeout, connect_headers(state)), timeout)
     {:noreply, %{state | dial: dial} |> arm(:connect, timeout) |> transition(:connecting)}
+  end
+
+  # prepare/3 runs here, in the client process like every other callback, rather
+  # than in the dial helper.
+  defp connect_headers(state) do
+    if Plan.tunnelled?(state.plan),
+      do: Handler.prepare(state.handler, :connect, %Request{}).headers,
+      else: []
   end
 
   defp upgrade_args(state) do
