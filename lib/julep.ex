@@ -1,12 +1,15 @@
 defmodule Julep do
   @moduledoc """
-  A behaviour for WebSocket clients built on Mint and Mint.WebSocket.
+  A behaviour for WebSocket clients built on [Mint](https://hexdocs.pm/mint) and
+  `Mint.WebSocket`.
 
-  A module that calls `use Julep` runs as a process that owns one WebSocket
-  connection for its whole life. Julep dials the server, optionally through an
-  HTTP proxy, upgrades the connection, answers pings and reconnects when the
-  connection drops. The module decides what happens to frames and lifecycle
-  events by implementing callbacks shaped like a GenServer's.
+  `use Julep` to build a WebSocket client as a `GenServer`.
+
+  Your module keeps the usual `c:handle_call/3`, `c:handle_cast/2` and
+  `c:handle_info/2`, and gains `c:handle_frame/2` for frames from the server and
+  `c:handle_disconnect/2` to decide whether to reconnect. Julep handles the
+  protocol, dialing the server, proxying if you ask, upgrading the connection,
+  answering pings and completing the closing handshake.
 
       defmodule MyApp.Ticker do
         use Julep
@@ -30,29 +33,87 @@ defmodule Julep do
         def handle_disconnect(_reason, state), do: {:reconnect, state}
       end
 
+  ## Lifecycle
+
+  ### Opening a WebSocket
+
+  Use `start_link/2` to start a client and connect in the background. To wait
+  for the connection, call `connect/2` instead. Both take the options listed
+  under `start_link/2`. To wait on a client that is already running, call
+  `wait_until_connected/2`.
+
+  To run a client under a supervisor, define `start_link/1` as `MyApp.Ticker`
+  does. `use Julep` defines a `child_spec/1` that calls it:
+
+      children = [{MyApp.Ticker, "wss://example.com/ws"}]
+
+  If you need to authenticate or subscribe, send the frames from
+  `c:handle_connect/1`, which runs every time the WebSocket opens, including
+  after a reconnect. To add headers to the upgrade request, such as a signature
+  that must be fresh on every attempt, define `c:prepare/3`.
+
+  ### Sending and receiving frames
+
+  `c:handle_frame/2` receives each text and binary frame from the server. Julep
+  handles pings, pongs and close frames itself.
+
+  To send from a callback, return `{:send, frame_or_frames}` as the last element
+  of its result. To send from another process, call `send/3`, or `cast/2` to
+  not wait for the write.
+
+  Send only while connected. At any other time, including between reconnect
+  attempts and after the client has sent a close, `send/3` returns an error and
+  `cast/2` drops the frames. A callback that sends then raises
+  `Julep.NotConnectedError` and crashes the client.
+
+  ### Closing a WebSocket
+
+  To close the WebSocket, return `{:send, :close}` from a callback.
+  `c:handle_disconnect/2` then receives `:local_close` once the server answers,
+  or `:close_timeout` if it does not answer within `:close_timeout`. When the
+  server closes first, Julep answers and calls `c:handle_disconnect/2` with
+  `:remote_close`.
+
+  Closing does not stop the client. To stop it, return `{:stop, reason, state}`
+  from `c:handle_disconnect/2`. Returning a stop from any other callback stops
+  the client without the closing handshake.
+
+  ### Staying connected
+
+  Julep never reconnects on its own. To reconnect after a failed attempt or a
+  dropped connection, return `{:reconnect, state}` from `c:handle_disconnect/2`.
+  The next attempt starts after the `:backoff` delay.
+
+  To automatically drop a connection that has gone quiet, set `:idle_timeout`.
+  Set `:keepalive` to a shorter interval, so the heartbeats keep a healthy
+  connection open.
+
   ## Callbacks
 
   `c:init/1`, `c:handle_frame/2` and `c:handle_disconnect/2` are required.
-  `use Julep` provides the others. The defaults do nothing, except
-  `c:handle_call/3`, which stops the client with `{:bad_call, request}` as a
-  GenServer would.
-
-  ## Return values
+  `use Julep` defines the others to do nothing, except `c:handle_call/3`, which
+  stops the client with `{:bad_call, request}` as a GenServer does.
 
   `c:handle_connect/1`, `c:handle_frame/2`, `c:handle_cast/2` and
-  `c:handle_info/2` return one of:
+  `c:handle_info/2` return a `t:result/0`.
 
-    * `{:noreply, state}` to carry on.
-    * `{:noreply, state, {:send, frames}}` to send a frame, or a list of frames
-      in order, then carry on.
-    * `{:stop, reason, state}` to stop the client.
+  ## Proxies
 
-  `c:handle_call/3` returns `{:reply, reply, state}` or `{:noreply, state}`,
-  either optionally followed by `{:send, frames}`, or `{:stop, reason, reply,
-  state}` or `{:stop, reason, state}`.
+  To connect through an HTTP or HTTPS proxy, build one with `Julep.Proxy.new/2`
+  and pass it as the `:proxy` option. Julep never reads the environment itself,
+  so to respect `https_proxy`, `no_proxy` and the like, call
+  `Julep.Proxy.resolve!/2` and pass on the result.
 
-  `c:handle_disconnect/2` returns `{:reconnect, state}` to try again after the
-  backoff delay, or `{:stop, reason, state}`.
+  > #### Warning {: .warning}
+  >
+  > Only `wss://` URLs can be tunnelled. A client given a proxy and a `ws://`
+  > URL fails every attempt to connect, with
+  > `{:tunnel_error, :plaintext_not_supported}`.
+
+  ## Telemetry
+
+  Julep emits events for connection attempts, disconnects and frames. See
+  `Julep.Telemetry`.
   """
 
   alias Julep.Plan
