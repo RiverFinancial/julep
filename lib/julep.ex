@@ -178,7 +178,8 @@ defmodule Julep do
   @doc """
   Shapes the request for `stage` before every connection attempt.
 
-  See `Julep.Request`.
+  Defining this callback replaces the default for every stage, so return the
+  request unchanged for any stage you don't shape. See `Julep.Request`.
   """
   @callback prepare(stage(), Request.t(), state :: term()) :: Request.t()
 
