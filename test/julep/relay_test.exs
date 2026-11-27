@@ -66,6 +66,16 @@ defmodule Julep.RelayTest do
     assert_receive {:DOWN, ^ref, :process, ^client, :normal}
   end
 
+  test "ignores a message it does not know" do
+    {:ok, client} = Relay.start_link(url: url(TestServer.start(self(), :echo)))
+    assert_receive {Relay, ^client, :connected}
+
+    send(client, :unknown)
+
+    assert :ok == Julep.send(client, {:text, "still here"})
+    assert_receive {Relay, ^client, {:frame, {:text, "still here"}}}
+  end
+
   test "raises in the caller for an owner that is not a pid" do
     assert_raise FunctionClauseError, fn ->
       Relay.start_link(url: "ws://localhost", owner: :me)
