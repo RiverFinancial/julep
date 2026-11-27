@@ -15,7 +15,7 @@ what a long-lived connection needs:
   * Emits `:telemetry` for connection attempts, disconnects and frames.
   * Applies stricter frame checks than `Mint.WebSocket`, per RFC 6455.
 
-Julep is not released yet, and its API may change before 0.1.0.
+Julep is at a release candidate, and its API may change before 0.1.0.
 
 ## Installation
 
@@ -24,7 +24,7 @@ Requires Elixir 1.17 or later. Tested on OTP 27 to 29.
 ```elixir
 def deps do
   [
-    {:julep, github: "RiverFinancial/julep"}
+    {:julep, "~> 0.1.0-rc.1"}
   ]
 end
 ```
@@ -84,11 +84,16 @@ Or start it and wait for the first connection:
 
 ## Documentation
 
-  * `Julep` - the lifecycle, the callbacks and every option.
-  * `Julep.Proxy` - connecting through a proxy, and finding one in the
-    environment.
-  * `Julep.Relay` - a ready-made client that relays frames to another process.
-  * `Julep.Telemetry` - the events and what they measure.
+The documentation is on [HexDocs](https://hexdocs.pm/julep):
+
+  * [`Julep`](https://hexdocs.pm/julep/Julep.html) - the lifecycle, the
+    callbacks and every option.
+  * [`Julep.Proxy`](https://hexdocs.pm/julep/Julep.Proxy.html) - connecting
+    through a proxy, and finding one in the environment.
+  * [`Julep.Relay`](https://hexdocs.pm/julep/Julep.Relay.html) - a ready-made
+    client that relays frames to another process.
+  * [`Julep.Telemetry`](https://hexdocs.pm/julep/Julep.Telemetry.html) - the
+    events and what they measure.
 
 ## License
 
