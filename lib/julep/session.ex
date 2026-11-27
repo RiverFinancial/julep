@@ -189,7 +189,7 @@ defmodule Julep.Session do
     end
   end
 
-  defp frame_event({:error, reason}), do: {:error, {:ws_error, reason}}
+  defp frame_event({:error, reason}), do: {:error, {:ws_error, Reason.error_from_mint(reason)}}
   defp frame_event(frame), do: {:frame, frame}
 
   # Mint's encoder expects binary payloads, and a status code alongside any

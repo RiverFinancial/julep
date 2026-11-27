@@ -115,8 +115,7 @@ defmodule Julep.SessionTest do
       {session, socket} = upgraded()
       :ok = :gen_tcp.send(socket, <<0x81, 2, 0xC3, 0x28>>)
 
-      assert {:ok, %Session{}, [{:error, {:ws_error, {:invalid_utf8, _payload}}}]} =
-               stream(session)
+      assert {:ok, %Session{}, [{:error, {:ws_error, :invalid_utf8}}]} = stream(session)
     end
 
     test "reports a ws error for a frame Mint rejects" do
@@ -125,6 +124,21 @@ defmodule Julep.SessionTest do
 
       assert {:ok, %Session{}, [{:error, {:ws_error, {:unsupported_opcode, _opcode}}}]} =
                stream(session)
+    end
+
+    test "leaves the bytes of a rejected frame out of the reason" do
+      rejected = [
+        invalid_utf8: <<0x81, 2, 0xC3, 0x28>>,
+        invalid_close_payload: <<0x88, 1, 3>>,
+        cannot_combine_frames: <<0x01, 1, "a", 0x81, 1, "b">>
+      ]
+
+      for {name, bytes} <- rejected do
+        {session, socket} = upgraded()
+        :ok = :gen_tcp.send(socket, bytes)
+
+        assert {:ok, %Session{}, [{:error, {:ws_error, ^name}}]} = stream(session)
+      end
     end
 
     test "reports a transport error when the socket closes" do

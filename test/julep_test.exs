@@ -163,7 +163,7 @@ defmodule JulepTest do
       url = ws_url(TestRawServer.start(self(), <<0x81, 2, 0xC3, 0x28>>))
       start_client(url: url, on_disconnect: {:stop, :normal})
 
-      assert_receive {:disconnected, {:ws_error, {:invalid_utf8, _payload}}}
+      assert_receive {:disconnected, {:ws_error, :invalid_utf8}}
       refute_received {:frame, _type, _payload}
     end
 
