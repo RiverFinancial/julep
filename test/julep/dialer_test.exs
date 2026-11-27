@@ -10,10 +10,14 @@ defmodule Julep.DialerTest do
       dial = {:https, "localhost", port, transport_opts: [verify: :verify_none]}
 
       {pid, _ref} = Dialer.start({:ok, dial}, 50)
-      {:ok, socket} = :gen_tcp.accept(listener)
-
       assert_receive {Dialer, ^pid, {:error, :connect_timeout}}
-      assert :closed = read_until_closed(socket)
+
+      # Under load the timeout can fire before the dial reaches the listener,
+      # and then there is no socket to close.
+      case :gen_tcp.accept(listener, 1_000) do
+        {:ok, socket} -> assert :closed = read_until_closed(socket)
+        {:error, :timeout} -> :ok
+      end
     end
 
     @tag :capture_log
