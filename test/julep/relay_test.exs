@@ -33,6 +33,10 @@ defmodule Julep.RelayTest do
     {:ok, client} = Relay.start_link(url: url(TestServer.start(self(), :echo)), owner: owner)
 
     assert_receive {:forwarded, {Relay, ^client, :connected}}
+
+    # The owner's message says nothing about what the client sent this process.
+    # The client answers a call after anything it sent while connecting.
+    _state = :sys.get_state(client)
     refute_received {Relay, ^client, :connected}
   end
 
