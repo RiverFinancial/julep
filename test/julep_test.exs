@@ -222,13 +222,18 @@ defmodule JulepTest do
     end
 
     test "starts the closing handshake, after which nothing more can be sent" do
-      client = start_client(url: ws_url(TestRawServer.start(self())), close_timeout: 500)
+      url = ws_url(TestRawServer.start(self()))
+      client = start_client(url: url, close_timeout: :timer.minutes(1))
       assert_receive {:connected, 1}
 
       assert :ok == Julep.send(client, :close)
 
       assert_receive {:raw_frame, :close}
       assert {:error, {:not_connected, :closing}} == Julep.send(client, {:text, "late"})
+
+      # The close timer's own message, so the test does not wait the timer out.
+      # "gives up on a close the server never answers" lets the real one fire.
+      send(client, {Julep.Timers, :close})
       assert_receive {:disconnected, :close_timeout}
     end
 
