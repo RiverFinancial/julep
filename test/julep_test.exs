@@ -466,11 +466,19 @@ defmodule JulepTest do
     end
 
     test "counts pongs answering keepalive pings as liveness" do
-      port = TestServer.start(self(), :idle)
-      start_client(url: ws_url(port), keepalive: 25, idle_timeout: 500)
+      url = ws_url(TestServer.start(self(), :idle))
+      attach([[:julep, :frame, :received]], url)
+      client = start_client(url: url, keepalive: 10, idle_timeout: :timer.minutes(1))
       assert_receive {:connected, 1}
 
-      refute_receive {:disconnected, :idle_timeout}, 750
+      # The client reports a pong and only then answers a call, so any pong
+      # already reported was counted before the timer was read. Wait for the
+      # next one.
+      armed = :sys.get_state(client).timers.idle
+      flush_received_pongs()
+
+      assert_receive {:telemetry, [:julep, :frame, :received], _measurements, %{type: :pong}}
+      assert :sys.get_state(client).timers.idle != armed
     end
   end
 
@@ -859,6 +867,15 @@ defmodule JulepTest do
   end
 
   defp unique_name, do: :"julep_test_#{System.unique_integer([:positive])}"
+
+  defp flush_received_pongs do
+    receive do
+      {:telemetry, [:julep, :frame, :received], _measurements, %{type: :pong}} ->
+        flush_received_pongs()
+    after
+      0 -> :ok
+    end
+  end
 
   # Handlers are global and tests run concurrently, so forward only the events
   # from this test's own server.
