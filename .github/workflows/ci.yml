@@ -98,8 +98,15 @@ jobs:
           path: |
             deps
             _build
-            priv/plts
           key: lint-${{ hashFiles('.tool-versions', 'mix.lock') }}
+      # Kept apart from the build, with a fallback to the last PLT for the same
+      # toolchain. Dialyzer then updates it for a changed mix.lock instead of
+      # building it again from nothing.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: priv/plts
+          key: plt-${{ hashFiles('.tool-versions') }}-${{ hashFiles('mix.lock') }}
+          restore-keys: plt-${{ hashFiles('.tool-versions') }}-
       - run: mix deps.get --check-locked
       - run: mix lint
       - run: mix docs --warnings-as-errors
