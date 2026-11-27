@@ -544,6 +544,39 @@ defmodule JulepTest do
     end
   end
 
+  describe "stale messages" do
+    test "ignores a timer that fires in a phase it no longer applies to" do
+      client = start_client(url: ws_url(TestServer.start(self(), :idle)))
+      assert_receive {:connected, 1}
+
+      send(client, {Julep.Timers, :close})
+      send(client, {Julep.Timers, :reconnect})
+      send(client, {:hello, 1})
+
+      assert_receive {:info, {:hello, 1}}
+      refute_received {:info, {Julep.Timers, _name}}
+      refute_received {:disconnected, _reason}
+    end
+
+    test "keeps late socket messages from handle_info/2" do
+      client = start_client(url: ws_url(TestServer.start(self(), :idle)))
+      assert_receive {:connected, 1}
+      socket = make_ref()
+
+      send(client, {:tcp, socket, "late"})
+      send(client, {:ssl, socket, "late"})
+      send(client, {:tcp_error, socket, :etimedout})
+      send(client, {:tcp_closed, socket})
+      send(client, {:ssl_closed, socket})
+      send(client, {:hello, 1})
+
+      assert_receive {:info, {:hello, 1}}
+      refute_received {:info, {_tag, ^socket, _data}}
+      refute_received {:info, {_tag, ^socket}}
+      refute_received {:disconnected, _reason}
+    end
+  end
+
   describe "crash reports" do
     test "leave out the URL's query and the socket's bytes" do
       Process.flag(:trap_exit, true)
