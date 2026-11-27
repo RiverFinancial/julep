@@ -159,6 +159,14 @@ defmodule JulepTest do
       refute_received {:frame, _type, _payload}
     end
 
+    test "disconnects on a text frame that is not UTF-8" do
+      url = ws_url(TestRawServer.start(self(), <<0x81, 2, 0xC3, 0x28>>))
+      start_client(url: url, on_disconnect: {:stop, :normal})
+
+      assert_receive {:disconnected, {:ws_error, {:invalid_utf8, _payload}}}
+      refute_received {:frame, _type, _payload}
+    end
+
     test "answers server pings without passing them to the handler" do
       start_client(url: ws_url(TestServer.start(self(), :manual)))
       assert_receive {:server, server}
