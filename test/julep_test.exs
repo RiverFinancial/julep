@@ -308,12 +308,16 @@ defmodule JulepTest do
       assert_receive {:frame, :text, "hello"}
     end
 
-    test "disconnects when a write blocks for longer than :send_timeout" do
-      client = start_stalled_client()
+    test "disconnects when a write fails" do
+      url = ws_url(TestServer.start(self(), :idle))
+      client = start_client(url: url, on_disconnect: {:stop, :normal})
+      assert_receive {:connected, 1}
 
-      assert :ok == Julep.cast(client, blocking_frames())
+      # Mint refuses to encode a ping over 125 bytes, which fails the write at
+      # once. send/3 has the test of a write that blocks.
+      assert :ok == Julep.cast(client, {:ping, String.duplicate("a", 126)})
 
-      assert_receive {:disconnected, {:transport_error, :timeout}}
+      assert_receive {:disconnected, {:ws_error, :payload_too_large}}
     end
 
     test "drops the frame between attempts and leaves the client running" do
