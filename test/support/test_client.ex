@@ -52,6 +52,13 @@ defmodule Julep.TestClient do
   @impl Julep
   def handle_call({:send, frames}, _from, state), do: {:reply, :sent, state, {:send, frames}}
 
+  def handle_call({:reply_later, reply}, from, state) do
+    GenServer.reply(from, reply)
+    {:noreply, state}
+  end
+
+  def handle_call({:stop, reason, reply}, _from, state), do: {:stop, reason, reply, state}
+
   @impl Julep
   def handle_cast({:send, frames}, state), do: {:noreply, state, {:send, frames}}
   def handle_cast({:stop, reason}, state), do: {:stop, reason, state}

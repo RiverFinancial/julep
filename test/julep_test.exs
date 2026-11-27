@@ -503,6 +503,25 @@ defmodule JulepTest do
       assert_receive {:frame, :text, "ack"}
     end
 
+    test "handle_call can leave the reply to GenServer.reply/2" do
+      client = start_client(url: ws_url(TestServer.start(self(), :idle)))
+      assert_receive {:connected, 1}
+
+      assert GenServer.call(client, {:reply_later, :later}) == :later
+    end
+
+    @tag :capture_log
+    test "handle_call can reply and stop the client" do
+      Process.flag(:trap_exit, true)
+      client = start_client(url: ws_url(TestServer.start(self(), :idle)))
+      assert_receive {:connected, 1}
+
+      assert GenServer.call(client, {:stop, :done, :bye}) == :bye
+
+      assert_receive {:terminated, :done}
+      assert_receive {:EXIT, ^client, :done}
+    end
+
     test "handle_info receives messages that are not the client's own" do
       client = start_client(url: ws_url(TestServer.start(self(), :idle)))
       assert_receive {:connected, 1}
