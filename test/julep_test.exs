@@ -736,6 +736,15 @@ defmodule JulepTest do
       assert_stopped(name)
     end
 
+    test "returns the error when the client fails to start" do
+      name = unique_name()
+      url = ws_url(TestServer.start(self(), :idle))
+      client = start_client(url: url, name: name)
+
+      assert {:error, {:already_started, ^client}} =
+               Julep.connect(TestClient, client_opts(url: url, name: name))
+    end
+
     test "stops a client that asked to reconnect after its first attempt failed" do
       name = unique_name()
       url = ws_url(TestServer.free_port())
@@ -783,6 +792,13 @@ defmodule JulepTest do
         start_client(url: ws_url(port), connect_timeout: 100, on_disconnect: {:stop, :normal})
 
       assert {:error, :connect_timeout} = Julep.wait_until_connected(client)
+    end
+
+    test "returns an error for a client that has exited" do
+      client = start_client(url: ws_url(TestServer.start(self(), :idle)))
+      stop(client)
+
+      assert {:error, :noproc} = Julep.wait_until_connected(client)
     end
 
     test "answers at once between reconnect attempts" do
