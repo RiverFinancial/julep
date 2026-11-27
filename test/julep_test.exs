@@ -46,6 +46,16 @@ defmodule JulepTest do
       assert_receive {:disconnected, {:open_error, :econnrefused}}
     end
 
+    test "gives up on an attempt that outlasts :connect_timeout" do
+      # A listener that never accepts leaves the upgrade unanswered.
+      {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(listener)
+
+      start_client(url: ws_url(port), connect_timeout: 50, on_disconnect: {:stop, :normal})
+
+      assert_receive {:disconnected, :connect_timeout}
+    end
+
     test "reports an upgrade answered with another status" do
       port = TestServer.start(self(), {:reject_upgrade, 403})
 
@@ -818,11 +828,15 @@ defmodule JulepTest do
       # A listener that never accepts leaves the upgrade unanswered.
       {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
       {:ok, port} = :inet.port(listener)
+      opts = [connect_timeout: :timer.minutes(1), on_disconnect: {:stop, :normal}]
+      client = start_client([url: ws_url(port)] ++ opts)
 
-      client =
-        start_client(url: ws_url(port), connect_timeout: 100, on_disconnect: {:stop, :normal})
+      # The call wait_until_connected/2 makes, then the connect timer's own
+      # message. Both go from this process, so the client takes them in order.
+      request = :gen_server.send_request(client, {Julep.Server, :await})
+      send(client, {Julep.Timers, :connect})
 
-      assert {:error, :connect_timeout} = Julep.wait_until_connected(client)
+      assert {:reply, {:error, :connect_timeout}} = :gen_server.receive_response(request, 1_000)
     end
 
     test "returns an error for a client that has exited" do
