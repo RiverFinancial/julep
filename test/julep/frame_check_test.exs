@@ -12,6 +12,12 @@ defmodule Julep.FrameCheckTest do
       assert {:ok, {:header, ""}} = check(<<0x81, 126, 126::16, :binary.copy("x", 126)::binary>>)
     end
 
+    test "accepts a 64-bit length that needs its form" do
+      frame = <<0x82, 127, 65_536::64, :binary.copy("x", 65_536)::binary>>
+
+      assert {:ok, {:header, ""}} = check(frame)
+    end
+
     test "buffers a partial header until it can be judged" do
       assert {:ok, state} = check(<<0x81>>)
       assert {:ok, state} = FrameCheck.check(state, <<126>>)
