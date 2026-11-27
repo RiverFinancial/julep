@@ -186,6 +186,12 @@ defmodule Julep.ProxyTest do
       assert {:ok, %Proxy{}} = resolve("wss://[::1]/ws", "[::1]:8443")
     end
 
+    test "copes with a bracketed entry that is never closed" do
+      assert :none == resolve("wss://[::1]/ws", "[::1")
+      assert :none == resolve("wss://example.com/ws", "[::1,example.com")
+      assert {:ok, %Proxy{}} = resolve("wss://[::2]/ws", "[::1")
+    end
+
     test "matches an address inside an IPv4 range" do
       assert :none == resolve("wss://10.1.2.3/ws", "10.0.0.0/8")
       assert :none == resolve("wss://192.168.1.255/ws", "192.168.1.0/24")
