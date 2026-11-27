@@ -508,7 +508,9 @@ defmodule JulepTest do
     end
 
     test "drops data frames that arrive after the client's close" do
-      client = start_client(url: ws_url(TestRawServer.start(self())), close_timeout: 50)
+      url = ws_url(TestRawServer.start(self()))
+      attach([[:julep, :frame, :received]], url)
+      client = start_client(url: url, close_timeout: :timer.minutes(1))
       assert_receive {:raw_server, server}
       assert_receive {:connected, 1}
       GenServer.cast(client, {:send, :close})
@@ -516,7 +518,10 @@ defmodule JulepTest do
 
       send(server, {:send, <<0x81, 4, "late">>})
 
-      assert_receive {:disconnected, :close_timeout}
+      # The client reports the frame, would pass it to the handler, and only
+      # then answers a call, so nothing about it can still be on its way.
+      assert_receive {:telemetry, [:julep, :frame, :received], _measurements, %{type: :text}}
+      assert :sys.get_state(client).phase == :closing
       refute_received {:frame, _type, _payload}
     end
 
