@@ -250,6 +250,17 @@ defmodule JulepTest do
       assert_receive {:raw_close, 1_001, "going"}
     end
 
+    test "returns an error for a ping over 125 bytes and drops the connection" do
+      client = start_client(url: ws_url(TestServer.start(self(), :idle)))
+      assert_receive {:connected, 1}
+
+      assert {:error, {:ws_error, :payload_too_large}} ==
+               Julep.send(client, {:ping, String.duplicate("a", 126)})
+
+      assert_receive {:disconnected, {:ws_error, :payload_too_large}}
+      assert_receive {:connected, 2}
+    end
+
     test "returns the failure of a write that blocks for longer than :send_timeout" do
       client = start_stalled_client()
 
