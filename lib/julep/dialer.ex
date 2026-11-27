@@ -38,6 +38,18 @@ defmodule Julep.Dialer do
 
   def discard({:error, _reason}), do: :ok
 
+  # Public so that a failed handover can be tested. Nothing outside this module
+  # can make one fail on cue.
+  @spec handover(Mint.HTTP.t(), pid()) :: result()
+  def handover(conn, pid) do
+    with {:ok, conn} <- Mint.HTTP.set_mode(conn, :passive),
+         {:ok, conn} <- Mint.HTTP.controlling_process(conn, pid) do
+      {:ok, conn}
+    else
+      {:error, error} -> {:error, {:open_error, Reason.error_from_mint(error)}}
+    end
+  end
+
   # An inner task bounds the whole dial by `timeout`, since Mint applies it to the
   # TCP connect, the tunnel and the TLS handshake separately. Killing the task is
   # safe here, unlike in cancel/1: the socket is handed to this process, so it
@@ -82,15 +94,6 @@ defmodule Julep.Dialer do
   defp translate_open_error({:proxy, {:unexpected_status, status}}), do: {:tunnel_failed, status}
   defp translate_open_error({:proxy, reason}), do: {:tunnel_error, reason}
   defp translate_open_error(reason), do: {:open_error, reason}
-
-  defp handover(conn, pid) do
-    with {:ok, conn} <- Mint.HTTP.set_mode(conn, :passive),
-         {:ok, conn} <- Mint.HTTP.controlling_process(conn, pid) do
-      {:ok, conn}
-    else
-      {:error, error} -> {:error, {:open_error, Reason.error_from_mint(error)}}
-    end
-  end
 
   defp flush_late_result(task) do
     receive do
