@@ -1,7 +1,7 @@
 # Runs the tests with coverage and summarises it. A run without a base lists
 # every module. A run given a base commit lists the modules whose coverage
 # changed. The summary goes to the job summary in GitHub Actions and to stdout
-# anywhere else.
+# anywhere else, and always to cover/summary.md.
 #
 #     elixir .github/scripts/coverage.exs [base]
 #
@@ -178,6 +178,9 @@ defmodule Coverage do
   defp change(base, head), do: "+" <> decimal(head - base)
 
   defp publish(markdown) do
+    File.mkdir_p!("cover")
+    File.write!("cover/summary.md", markdown)
+
     case System.get_env("GITHUB_STEP_SUMMARY") do
       nil -> IO.puts(["\n", markdown])
       path -> File.write!(path, markdown, [:append])

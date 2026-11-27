@@ -55,6 +55,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # To post the summary on the pull request.
+      pull-requests: write
     env:
       MIX_ENV: test
     steps:
@@ -78,6 +80,15 @@ jobs:
       - run: elixir .github/scripts/coverage.exs "$BASE"
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+      # One comment per pull request, replaced on every run. A pull request
+      # from a fork gets a read-only token, so it only has the job summary.
+      - if: >-
+          !cancelled() && hashFiles('cover/summary.md') != '' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --edit-last --create-if-none --body-file cover/summary.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
 
   lint:
     name: Lint
