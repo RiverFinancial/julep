@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+#
+# Tags the version in mix.exs and publishes a GitHub release with its notes
+# from CHANGELOG.md. Publishing the release starts the workflow that publishes
+# the package to Hex.
+#
+# A release candidate, such as 0.2.0-rc.1, takes its notes from "Unreleased".
+
+set -euo pipefail
+
+fail() {
+  echo "release: $1" >&2
+  exit 1
+}
+
+cd "$(git rev-parse --show-toplevel)"
+
+version=$(sed -n 's/^  @version "\(.*\)"$/\1/p' mix.exs)
+[[ -n $version ]] || fail "no @version in mix.exs"
+tag="v$version"
+
+if [[ $version == *-* ]]; then
+  heading="## Unreleased"
+  flags=(--prerelease)
+else
+  heading="## $tag"
+  flags=()
+fi
+
+[[ $(git branch --show-current) == main ]] || fail "not on main"
+[[ -z $(git status --porcelain) ]] || fail "the working tree is not clean"
+
+git fetch --quiet --tags origin main
+[[ $(git rev-parse HEAD) == $(git rev-parse origin/main) ]] || fail "main is not at origin/main"
+
+if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
+  fail "$tag already exists"
+fi
+
+ci=$(gh run list --workflow CI --commit "$(git rev-parse HEAD)" --json conclusion --jq '.[0].conclusion')
+[[ $ci == success ]] || fail "CI has not passed on $(git rev-parse --short HEAD)"
+
+# The section under the heading, which may carry a date after the version.
+notes=$(awk -v heading="$heading" '
+  /^## / { found = ($0 == heading || index($0, heading " ") == 1); next }
+  found
+' CHANGELOG.md)
+[[ $notes =~ [^[:space:]] ]] || fail "CHANGELOG.md has no notes under \"$heading\""
+
+echo "$tag at $(git rev-parse --short HEAD), with these notes:"
+echo "$notes"
+read -r -p "Release? [y/N] " answer
+[[ $answer == [yY] ]] || fail "cancelled"
+
+git tag --sign "$tag" --message "$tag"
+git push origin "$tag"
+gh release create "$tag" --verify-tag --title "$tag" --notes "$notes" "${flags[@]}"

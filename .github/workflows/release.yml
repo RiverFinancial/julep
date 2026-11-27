@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish to Hex
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      # Exchanged with Hex for a token that can only publish this package.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - name: Check the tag against mix.exs and Hex
+        id: check
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(sed -n 's/^  @version "\(.*\)"$/\1/p' mix.exs)
+
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::The tag is $TAG but mix.exs is at $version."
+            exit 1
+          fi
+
+          # The first release is published by hand, since a workload identity
+          # cannot create a package, and a run may be started again.
+          if curl --fail --silent --output /dev/null "https://hex.pm/api/packages/julep/releases/$version"; then
+            echo "::notice::julep $version is already on Hex, so there is nothing to publish."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check.outputs.published != 'true'
+        run: mix deps.get
+      - if: steps.check.outputs.published != 'true'
+        run: mix hex.publish --yes
