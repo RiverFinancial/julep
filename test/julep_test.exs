@@ -168,12 +168,16 @@ defmodule JulepTest do
     end
 
     test "answers server pings without passing them to the handler" do
-      start_client(url: ws_url(TestServer.start(self(), :manual)))
+      client = start_client(url: ws_url(TestServer.start(self(), :manual)))
       assert_receive {:server, server}
 
       send(server, {:push, {:ping, "are you there"}})
 
+      # The pong shows the client has handled the ping, but it comes from the
+      # server. Anything the handler was told comes from the client, so wait
+      # on the client before looking.
       assert_receive :server_ponged
+      sync(client)
       refute_received {:frame, _type, _payload}
     end
 
@@ -604,15 +608,10 @@ defmodule JulepTest do
       client = start_client(url: ws_url(TestServer.start(self(), :idle)))
       assert_receive {:connected, 1}
 
-      barrier = make_ref()
-
       send(client, {Julep.Timers, :close})
       send(client, {Julep.Timers, :reconnect})
-      send(client, barrier)
 
-      # The client takes its messages in order, so once the handler has seen the
-      # barrier, the timers before it have been dealt with.
-      assert_receive {:info, ^barrier}
+      sync(client)
       refute_received {:info, {Julep.Timers, _name}}
       refute_received {:disconnected, _reason}
     end
@@ -621,16 +620,14 @@ defmodule JulepTest do
       client = start_client(url: ws_url(TestServer.start(self(), :idle)))
       assert_receive {:connected, 1}
       socket = make_ref()
-      barrier = make_ref()
 
       send(client, {:tcp, socket, "late"})
       send(client, {:ssl, socket, "late"})
       send(client, {:tcp_error, socket, :etimedout})
       send(client, {:tcp_closed, socket})
       send(client, {:ssl_closed, socket})
-      send(client, barrier)
 
-      assert_receive {:info, ^barrier}
+      sync(client)
       refute_received {:info, {_tag, ^socket, _data}}
       refute_received {:info, {_tag, ^socket}}
       refute_received {:disconnected, _reason}
@@ -877,6 +874,15 @@ defmodule JulepTest do
   end
 
   defp unique_name, do: :"julep_test_#{System.unique_integer([:positive])}"
+
+  # The client takes its messages in order and the test client echoes what it
+  # does not know. Once this reference comes back, everything sent to the
+  # client before it has been handled, and so has anything it sent the test.
+  defp sync(client) do
+    barrier = make_ref()
+    send(client, barrier)
+    assert_receive {:info, ^barrier}
+  end
 
   defp flush_received_pongs do
     receive do
