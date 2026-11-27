@@ -586,11 +586,15 @@ defmodule JulepTest do
       client = start_client(url: ws_url(TestServer.start(self(), :idle)))
       assert_receive {:connected, 1}
 
+      barrier = make_ref()
+
       send(client, {Julep.Timers, :close})
       send(client, {Julep.Timers, :reconnect})
-      send(client, {:hello, 1})
+      send(client, barrier)
 
-      assert_receive {:info, {:hello, 1}}
+      # The client takes its messages in order, so once the handler has seen the
+      # barrier, the timers before it have been dealt with.
+      assert_receive {:info, ^barrier}
       refute_received {:info, {Julep.Timers, _name}}
       refute_received {:disconnected, _reason}
     end
@@ -599,15 +603,16 @@ defmodule JulepTest do
       client = start_client(url: ws_url(TestServer.start(self(), :idle)))
       assert_receive {:connected, 1}
       socket = make_ref()
+      barrier = make_ref()
 
       send(client, {:tcp, socket, "late"})
       send(client, {:ssl, socket, "late"})
       send(client, {:tcp_error, socket, :etimedout})
       send(client, {:tcp_closed, socket})
       send(client, {:ssl_closed, socket})
-      send(client, {:hello, 1})
+      send(client, barrier)
 
-      assert_receive {:info, {:hello, 1}}
+      assert_receive {:info, ^barrier}
       refute_received {:info, {_tag, ^socket, _data}}
       refute_received {:info, {_tag, ^socket}}
       refute_received {:disconnected, _reason}
