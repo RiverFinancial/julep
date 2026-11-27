@@ -41,6 +41,16 @@ defmodule JulepTest do
       assert_receive {:client, _client, {:disconnected, {:open_error, :econnrefused}}}
     end
 
+    @tag :capture_log
+    test "stops with the handler's reason when the first attempt fails and nobody is waiting" do
+      Process.flag(:trap_exit, true)
+
+      client =
+        start_client!(url: ws_url(TestServer.free_port()), handle_disconnect: stop(:refused))
+
+      assert_receive {:EXIT, ^client, :refused}
+    end
+
     test "gives up on an attempt that outlasts :connect_timeout" do
       # A listener that never accepts leaves the upgrade unanswered.
       {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
@@ -455,6 +465,19 @@ defmodule JulepTest do
       assert_receive {:client, _client, {:disconnected, {:tunnel_failed, 407}}}
     end
 
+    test "reports a CONNECT refused by an https proxy as tunnel_failed" do
+      {proxy_port, cacerts} = TestProxy.start_tls({:reject, 407})
+      proxy = proxy("https://localhost:#{proxy_port}", tls_opts: [cacerts: cacerts])
+
+      start_client!(
+        url: wss_url(TestServer.free_port()),
+        proxy: proxy,
+        handle_disconnect: stop()
+      )
+
+      assert_receive {:client, _client, {:disconnected, {:tunnel_failed, 407}}}
+    end
+
     @tag :capture_log
     test "rejects an https proxy outside the trust store before CONNECT" do
       {proxy_port, _cacerts} = TestProxy.start_tls()
@@ -539,6 +562,19 @@ defmodule JulepTest do
       assert_receive {:client, _client, {:connected, 2}}
     end
 
+    # The server may see the socket close between two of its writes.
+    @tag :capture_log
+    test "does not count the bytes of an unfinished frame as liveness" do
+      url = ws_url(TestRawServer.start())
+      connect_client!(url: url, idle_timeout: 100, handle_disconnect: stop())
+      assert_receive {:server, server, :accepted}
+
+      # The header promises 1000 bytes, and far fewer than that ever arrive.
+      send(server, {:push, <<0x81, 126, 1000::16>>})
+
+      assert trickle_until_disconnected(server, 400) == :idle_timeout
+    end
+
     test "counts pongs answering keepalive pings as liveness" do
       url = ws_url(TestServer.start())
       attach([[:julep, :frame, :received]], url)
@@ -556,6 +592,33 @@ defmodule JulepTest do
   end
 
   describe "closing" do
+    test "answers the server's close and disconnects with :remote_close" do
+      client = connect_client!(url: ws_url(TestRawServer.start()), handle_disconnect: stop())
+      assert_receive {:server, server, :accepted}
+
+      send(server, {:push, <<0x88, 2, 1000::16>>})
+
+      assert_receive {:server, _server, {:frame, :close}}
+      assert_receive {:client, ^client, {:disconnected, :remote_close}}
+    end
+
+    test "disconnects with :remote_close when the server closes over TLS" do
+      {port, cacerts} = TestServer.start_tls()
+
+      client =
+        connect_client!(
+          url: wss_url(port),
+          tls_opts: [cacerts: cacerts],
+          handle_disconnect: stop()
+        )
+
+      assert_receive {:server, server, :accepted}
+
+      send(server, :close)
+
+      assert_receive {:client, ^client, {:disconnected, :remote_close}}
+    end
+
     test "disconnects with :local_close once the server answers the client's close" do
       client = connect_client!(url: ws_url(TestServer.start(echo: true)))
 
@@ -1031,6 +1094,20 @@ defmodule JulepTest do
     do: &Plug.Conn.put_resp_header(&1, "sec-websocket-protocol", subprotocol)
 
   defp unique_name, do: :"julep_test_#{System.unique_integer([:positive])}"
+
+  # Sends the server's next byte well inside every idle window, so the client
+  # is never short of bytes, only of frames.
+  defp trickle_until_disconnected(_server, 0), do: :still_connected
+
+  defp trickle_until_disconnected(server, bytes) do
+    send(server, {:push, <<0>>})
+
+    receive do
+      {:client, _client, {:disconnected, reason}} -> reason
+    after
+      5 -> trickle_until_disconnected(server, bytes - 1)
+    end
+  end
 
   defp flush_received_pongs do
     receive do
