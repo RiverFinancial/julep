@@ -785,7 +785,7 @@ defmodule JulepTest do
         )
 
       on_exit(fn -> stop(client) end)
-      refute_receive {:disconnected, _reason}, 50
+      assert :sys.get_state(client).phase == :initial
 
       assert {:error, {:open_error, :econnrefused}} =
                GenServer.call(client, {Julep.Server, :connect})
