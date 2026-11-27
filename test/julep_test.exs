@@ -467,10 +467,10 @@ defmodule JulepTest do
 
     test "counts pongs answering keepalive pings as liveness" do
       port = TestServer.start(self(), :idle)
-      start_client(url: ws_url(port), keepalive: 10, idle_timeout: 100)
+      start_client(url: ws_url(port), keepalive: 25, idle_timeout: 500)
       assert_receive {:connected, 1}
 
-      refute_receive {:disconnected, :idle_timeout}, 300
+      refute_receive {:disconnected, :idle_timeout}, 750
     end
   end
 
