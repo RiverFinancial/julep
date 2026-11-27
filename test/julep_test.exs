@@ -232,6 +232,24 @@ defmodule JulepTest do
       assert_receive {:disconnected, :close_timeout}
     end
 
+    test "closes with a reason alone" do
+      client = start_client(url: ws_url(TestRawServer.start(self())), close_timeout: 500)
+      assert_receive {:connected, 1}
+
+      assert :ok == Julep.send(client, {:close, "bye"})
+
+      assert_receive {:raw_close, 1_000, "bye"}
+    end
+
+    test "closes with a code and an iodata reason" do
+      client = start_client(url: ws_url(TestRawServer.start(self())), close_timeout: 500)
+      assert_receive {:connected, 1}
+
+      assert :ok == Julep.send(client, {:close, 1_001, ["go", ~c"ing"]})
+
+      assert_receive {:raw_close, 1_001, "going"}
+    end
+
     test "returns the failure of a write that blocks for longer than :send_timeout" do
       client = start_stalled_client()
 

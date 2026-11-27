@@ -4,8 +4,9 @@ defmodule Julep.TestRawServer do
   # as ignoring a close frame or sending frames a client must reject. It answers
   # the upgrade by hand, appending `after_upgrade` to the same write, reports
   # {:raw_server, pid}, then reports {:raw_frame, opcode} for each frame the
-  # client sends, writes `bytes` on {:send, bytes} and stops reading on :stall.
-  # It never answers anything.
+  # client sends, and {:raw_close, code, reason} for a close frame that carries
+  # them. It writes `bytes` on {:send, bytes} and stops reading on :stall. It
+  # never answers anything.
 
   import ExUnit.Callbacks, only: [start_supervised!: 1]
 
@@ -44,7 +45,7 @@ defmodule Julep.TestRawServer do
 
     receive do
       {:tcp, ^socket, data} ->
-        Enum.each(opcodes(data), &send(test, {:raw_frame, &1}))
+        Enum.each(frames(data), &report(test, &1))
         loop(socket, test)
 
       {:send, bytes} ->
@@ -78,14 +79,26 @@ defmodule Julep.TestRawServer do
     end
   end
 
-  # Client frames are masked; the tests only send short ones.
-  defp opcodes(<<_fin::1, _rsv::3, opcode::4, 1::1, len::7, _mask::32, rest::binary>>)
-       when len < 126 do
-    <<_payload::binary-size(^len), rest::binary>> = rest
-    [opcode_name(opcode) | opcodes(rest)]
+  defp report(test, {:close, <<code::16, reason::binary>>}) do
+    send(test, {:raw_frame, :close})
+    send(test, {:raw_close, code, reason})
   end
 
-  defp opcodes(_rest), do: []
+  defp report(test, {opcode, _payload}), do: send(test, {:raw_frame, opcode})
+
+  # Client frames are masked; the tests only send short ones.
+  defp frames(<<_fin::1, _rsv::3, opcode::4, 1::1, len::7, mask::binary-size(4), rest::binary>>)
+       when len < 126 do
+    <<masked::binary-size(^len), rest::binary>> = rest
+    [{opcode_name(opcode), unmask(masked, mask)} | frames(rest)]
+  end
+
+  defp frames(_rest), do: []
+
+  defp unmask(masked, mask) do
+    size = byte_size(masked)
+    :crypto.exor(masked, binary_part(:binary.copy(mask, div(size, 4) + 1), 0, size))
+  end
 
   defp opcode_name(0x1), do: :text
   defp opcode_name(0x2), do: :binary
