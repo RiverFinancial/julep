@@ -49,21 +49,25 @@ defmodule Julep.RelayTest do
   end
 
   test "stops after a disconnect when told not to reconnect" do
+    Process.flag(:trap_exit, true)
     {:ok, client} = Relay.start_link(url: url(TestServer.free_port()), reconnect: false)
-    ref = Process.monitor(client)
 
     assert_receive {Relay, ^client, {:disconnected, {:open_error, :econnrefused}}}
-    assert_receive {:DOWN, ^ref, :process, ^client, :normal}
+    assert_receive {:EXIT, ^client, :normal}
   end
 
+  # The link from start_link/1 exists before the client runs, so its exit signal
+  # carries the real reason. A monitor taken afterwards can reach the client
+  # after the owner's :DOWN, since signals from different processes are not
+  # ordered, and then fires with :noproc.
   test "stops when its owner exits" do
+    Process.flag(:trap_exit, true)
     owner = spawn(fn -> Process.sleep(:infinity) end)
     {:ok, client} = Relay.start_link(url: url(TestServer.start(self(), :idle)), owner: owner)
-    ref = Process.monitor(client)
 
     Process.exit(owner, :kill)
 
-    assert_receive {:DOWN, ^ref, :process, ^client, :normal}
+    assert_receive {:EXIT, ^client, :normal}
   end
 
   test "ignores a message it does not know" do
