@@ -382,7 +382,8 @@ defmodule Julep do
     * `:backoff` - a function from the number of consecutive failures, starting
       at 1, to the delay before the next attempt in milliseconds. A dropped
       connection counts as a failure, and a successful connection resets the
-      count. Defaults to doubling from one second up to 30 seconds.
+      count, even one that drops straight away. Defaults to doubling from one
+      second up to 30 seconds.
   """
   @spec start_link(module(), [option()]) :: GenServer.on_start()
   def start_link(module, opts) when is_atom(module) and is_list(opts) do
