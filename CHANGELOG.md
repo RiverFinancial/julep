@@ -15,3 +15,5 @@ Since `0.1.0-rc.1`:
 
   * Fixed: a URL that Mint cannot request no longer puts its query, which can
     carry a signature, in the disconnect reason.
+  * Fixed: a crash report no longer shows the frames of a `Julep.send/3` or
+    `Julep.cast/2` when it fails.

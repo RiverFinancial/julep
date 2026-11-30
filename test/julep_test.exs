@@ -675,6 +675,20 @@ defmodule JulepTest do
       assert log =~ ~r/Last message: \{:tcp, #Port<[\d.]+>, :redacted\}/
       refute log =~ "secret"
     end
+
+    test "leave out the frames of a send/3 whose write failed" do
+      log = crash_log(&Julep.send/2)
+
+      assert log =~ "Last message: {:continue, {:disconnect,"
+      refute log =~ "secret"
+    end
+
+    test "leave out the frames of a cast/2 whose write failed" do
+      log = crash_log(&Julep.cast/2)
+
+      assert log =~ "Last message: {:continue, {:disconnect,"
+      refute log =~ "secret"
+    end
   end
 
   describe "telemetry" do
@@ -897,6 +911,22 @@ defmodule JulepTest do
     {client_opts, opts} = Keyword.split(opts, [:on_disconnect, :header, :connect_header])
     opts = Keyword.put_new(opts, :backoff, fn _failures -> 0 end)
     [arg: [test: self()] ++ client_opts] ++ opts
+  end
+
+  # The log of a client that stops with a crash report after the second of two
+  # frames fails to write. Mint refuses to encode a ping over 125 bytes.
+  defp crash_log(send) do
+    Process.flag(:trap_exit, true)
+    url = ws_url(TestServer.start(self(), :idle))
+
+    capture_log(fn ->
+      client = start_client(url: url, on_disconnect: {:stop, :gone})
+      assert_receive {:connected, 1}
+
+      send.(client, [{:text, "secret"}, {:ping, String.duplicate("a", 126)}])
+
+      assert_receive {:EXIT, ^client, :gone}
+    end)
   end
 
   defp unique_name, do: :"julep_test_#{System.unique_integer([:positive])}"

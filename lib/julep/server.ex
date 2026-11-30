@@ -76,6 +76,8 @@ defmodule Julep.Server do
   @impl GenServer
   def handle_continue(:connect, state), do: connect(state)
 
+  def handle_continue({:disconnect, reason}, state), do: disconnect(reason, state)
+
   @impl GenServer
   def handle_info(message, %State{session: %Session{conn: conn}} = state)
       when Mint.HTTP.is_connection_message(conn, message) do
@@ -148,7 +150,7 @@ defmodule Julep.Server do
     connect(%{state | waiters: waiters})
   end
 
-  def handle_call({__MODULE__, {:send, frames}}, from, state) do
+  def handle_call({__MODULE__, {:send, frames}}, _from, state) do
     case send_frames(frames, state) do
       {:ok, state} ->
         {:reply, :ok, state}
@@ -157,8 +159,7 @@ defmodule Julep.Server do
         {:reply, {:error, reason}, state}
 
       {:error, reason, state} ->
-        GenServer.reply(from, {:error, reason})
-        disconnect(reason, state)
+        {:reply, {:error, reason}, state, {:continue, {:disconnect, reason}}}
     end
   end
 
@@ -177,7 +178,7 @@ defmodule Julep.Server do
     case send_frames(frames, state) do
       {:ok, state} -> {:noreply, state}
       {:error, {:not_connected, _phase}, state} -> {:noreply, state}
-      {:error, reason, state} -> disconnect(reason, state)
+      {:error, reason, state} -> {:noreply, state, {:continue, {:disconnect, reason}}}
     end
   end
 
