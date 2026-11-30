@@ -10,3 +10,8 @@ Initial release.
   * `Julep.Proxy`, for tunnelling through HTTP and HTTPS proxies, including one
     named in the environment.
   * `Julep.Telemetry`, events for connection attempts, disconnects and frames.
+
+Since `0.1.0-rc.1`:
+
+  * Fixed: a URL that Mint cannot request no longer puts its query, which can
+    carry a signature, in the disconnect reason.

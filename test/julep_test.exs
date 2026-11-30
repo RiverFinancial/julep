@@ -64,6 +64,14 @@ defmodule JulepTest do
       assert_receive {:disconnected, {:upgrade_failed, 403}}
     end
 
+    test "reports a URL Mint cannot request without its query" do
+      url = ws_url(TestServer.start(self(), :idle)) <> "?sig=secret value"
+
+      start_client(url: url, on_disconnect: {:stop, :normal})
+
+      assert_receive {:disconnected, {:upgrade_error, :invalid_request_target}}
+    end
+
     test "sends the prepared upgrade headers" do
       port = TestServer.start(self(), :idle)
 

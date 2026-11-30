@@ -16,6 +16,12 @@ defmodule Julep.ReasonTest do
       assert {:proxy, {:invalid_header_value, "authorization"}} == Reason.error_from_mint(proxied)
     end
 
+    test "drops a request target Mint rejects, as it holds the URL's query" do
+      error = %Mint.HTTPError{reason: {:invalid_request_target, "/ws?sig=secret value"}}
+
+      assert :invalid_request_target == Reason.error_from_mint(error)
+    end
+
     test "drops the bytes of a frame Mint rejects" do
       assert :invalid_utf8 == Reason.error_from_mint({:invalid_utf8, <<0xC3, 0x28>>})
       assert :invalid_close_payload == Reason.error_from_mint({:invalid_close_payload, <<3>>})
