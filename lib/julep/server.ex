@@ -11,6 +11,7 @@ defmodule Julep.Server do
 
   alias Julep.Dialer
   alias Julep.Endpoint
+  alias Julep.FrameCheck
   alias Julep.Handler
   alias Julep.NotConnectedError
   alias Julep.Phase
@@ -91,7 +92,8 @@ defmodule Julep.Server do
     state = %{state | dial: Dialer.cancel(dial)}
 
     with {:ok, conn} <- result,
-         {:ok, session} <- Session.upgrade(conn, upgrade_args(state)) do
+         frame_check = FrameCheck.new(state.policy.max_frame_size),
+         {:ok, session} <- Session.upgrade(conn, upgrade_args(state), frame_check) do
       {:noreply, transition(%{state | session: session}, :upgrading)}
     else
       {:error, reason} -> disconnect(reason, state)

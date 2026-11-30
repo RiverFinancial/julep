@@ -177,6 +177,17 @@ defmodule JulepTest do
       refute_received {:frame, _type, _payload}
     end
 
+    test "disconnects on a frame over :max_frame_size without waiting for its payload" do
+      url = ws_url(TestRawServer.start(self()))
+      start_client(url: url, max_frame_size: 1_000, on_disconnect: {:stop, :normal})
+      assert_receive {:raw_server, server}
+      assert_receive {:connected, 1}
+
+      send(server, {:send, <<0x82, 126, 1_001::16>>})
+
+      assert_receive {:disconnected, {:ws_error, :oversized_frame}}
+    end
+
     test "disconnects on a text frame that is not UTF-8" do
       url = ws_url(TestRawServer.start(self(), <<0x81, 2, 0xC3, 0x28>>))
       start_client(url: url, on_disconnect: {:stop, :normal})

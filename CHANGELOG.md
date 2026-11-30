@@ -13,6 +13,9 @@ Initial release.
 
 Since `0.1.0-rc.1`:
 
+  * Added: `:max_frame_size`, an option that drops the connection when the
+    server sends a text or binary frame over a given size. There is no limit
+    unless it is set.
   * Fixed: a URL that Mint cannot request no longer puts its query, which can
     carry a signature, in the disconnect reason.
   * Fixed: a crash report no longer shows the frames of a `Julep.send/3` or

@@ -11,9 +11,9 @@ defmodule Julep.Session do
     :conn,
     :ref,
     :websocket,
+    :frame_check,
     upgrade_headers: [],
-    early_data: [],
-    frame_check: FrameCheck.new()
+    early_data: []
   ]
 
   @type t :: %__MODULE__{
@@ -27,11 +27,12 @@ defmodule Julep.Session do
 
   @type event :: :upgraded | {:frame, Mint.WebSocket.frame()} | {:error, term()}
 
-  @spec upgrade(Mint.HTTP.t(), Julep.Plan.upgrade()) :: {:ok, t()} | {:error, term()}
-  def upgrade(conn, {scheme, target, headers}) do
+  @spec upgrade(Mint.HTTP.t(), Julep.Plan.upgrade(), FrameCheck.t()) ::
+          {:ok, t()} | {:error, term()}
+  def upgrade(conn, {scheme, target, headers}, frame_check \\ FrameCheck.new()) do
     with {:ok, conn} <- activate(conn),
          {:ok, conn, ref} <- request_upgrade(scheme, conn, target, headers) do
-      {:ok, %__MODULE__{conn: conn, ref: ref}}
+      {:ok, %__MODULE__{conn: conn, ref: ref, frame_check: frame_check}}
     end
   end
 

@@ -184,7 +184,8 @@ defmodule Julep do
     * `{:upgrade_error, reason}` - the upgrade failed for another reason.
     * `{:transport_error, reason}` - the socket failed or closed, or a write
       blocked for longer than `:send_timeout`.
-    * `{:ws_error, reason}` - the server sent a frame a client must reject.
+    * `{:ws_error, reason}` - the server sent a frame a client must reject, or
+      one larger than `:max_frame_size`.
   """
   @type disconnect_reason ::
           :connect_timeout
@@ -307,6 +308,7 @@ defmodule Julep do
           | {:tls_opts, keyword()}
           | {:proxy, Julep.Proxy.t() | nil}
           | {:subprotocols, [String.t()]}
+          | {:max_frame_size, pos_integer() | :infinity}
           | {:connect_timeout, pos_integer()}
           | {:send_timeout, pos_integer()}
           | {:keepalive, pos_integer() | nil}
@@ -320,6 +322,7 @@ defmodule Julep do
     :tls_opts,
     :proxy,
     :subprotocols,
+    :max_frame_size,
     :connect_timeout,
     :send_timeout,
     :keepalive,
@@ -344,6 +347,10 @@ defmodule Julep do
     * `:proxy` - a `Julep.Proxy` to tunnel through. Only `wss://` URLs can be
       proxied. Defaults to `nil`, which connects directly.
     * `:subprotocols` - WebSocket subprotocols to request, most preferred first.
+    * `:max_frame_size` - the largest text or binary frame to accept from the
+      server, in bytes, counted across its fragments. A larger one drops the
+      connection with `{:ws_error, :oversized_frame}` before it is read into
+      memory. Defaults to `:infinity`.
     * `:connect_timeout` - how long a connection attempt may take, from the
       dial to the end of the upgrade, in milliseconds. Defaults to 30 seconds.
     * `:send_timeout` - how long a single socket write may block before the
