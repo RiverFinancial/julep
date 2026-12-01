@@ -22,7 +22,8 @@ defmodule Julep.ClientCase do
   end
 
   # Starts a test client that reports to the calling test and stops with it.
-  # Takes the options of Julep.start_link/2 and those of Julep.TestClient.
+  # Takes the options of Julep.start_link/2, and a function for any callback
+  # the test wants to answer itself. See Julep.TestClient.
   def start_client!(opts) do
     {:ok, client} = Julep.start_link(TestClient, client_opts(opts))
     on_exit(fn -> stop_client(client) end)
@@ -35,6 +36,29 @@ defmodule Julep.ClientCase do
     assert_receive {:connected, 1}
     client
   end
+
+  # An answer that stops the client, for any callback that takes one argument
+  # besides the state.
+  def stop(reason \\ :normal), do: fn _argument, state -> {:stop, reason, state} end
+
+  # An answer to prepare/3 that adds a header to the upgrade request.
+  def upgrade_header(name, value) do
+    fn
+      :upgrade, request, _state -> put_header(request, name, value)
+      _stage, request, _state -> request
+    end
+  end
+
+  # An answer to prepare/3 that adds a header to the proxy's CONNECT request.
+  def connect_header(name, value) do
+    fn
+      :connect, request, _state -> put_header(request, name, value)
+      _stage, request, _state -> request
+    end
+  end
+
+  def put_header(request, name, value),
+    do: %{request | headers: [{name, value} | request.headers]}
 
   # The client takes its messages in order and the test client echoes what it
   # does not know. Once this reference comes back, everything sent to the
@@ -77,11 +101,9 @@ defmodule Julep.ClientCase do
   # The options start_client!/1 passes to Julep, for a test that starts the
   # client another way.
   def client_opts(opts) do
-    {client_opts, opts} =
-      Keyword.split(opts, [:on_disconnect, :on_upgrade, :header, :connect_header])
-
+    {answers, opts} = Keyword.split(opts, TestClient.callbacks())
     opts = Keyword.put_new(opts, :backoff, fn _failures -> 0 end)
-    [arg: [test: self()] ++ client_opts] ++ opts
+    [arg: [test: self()] ++ answers] ++ opts
   end
 
   # A normal test exit leaves a linked client running, so stop it explicitly.

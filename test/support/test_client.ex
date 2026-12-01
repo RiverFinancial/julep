@@ -1,107 +1,102 @@
 defmodule Julep.TestClient do
   @moduledoc false
-  # A Julep client that reports its lifecycle to a test process.
+  # A Julep client that reports each callback to a test process, and lets the
+  # test answer any of them.
   #
   # Its :arg is a keyword list:
-  #   :test          - the pid to report to (required)
-  #   :on_disconnect - :reconnect (default) or {:stop, reason}
-  #   :on_upgrade    - {:stop, reason} to stop when the upgrade is accepted
-  #   :header         - {name, value} to add to the upgrade request, or
-  #                     {:fresh, name} for a new value on every attempt
-  #   :connect_header - {name, value} to add to the proxy's CONNECT request
+  #   :test - the pid to report to (required)
+  #   and any callback's name, with a function to answer it in place of the
+  #   client. The function takes the callback's arguments.
   #
-  # It reports {:connect_prepared_in, pid} for the process prepare(:connect, ...)
-  # ran in.
+  # Left to itself, the client reconnects after a disconnect, and sends the
+  # frames of a {:send, frames} call or cast.
 
   use Julep
 
+  @callbacks [
+    :handle_upgrade,
+    :handle_connect,
+    :handle_frame,
+    :handle_disconnect,
+    :handle_call,
+    :handle_cast,
+    :handle_info,
+    :terminate,
+    :prepare
+  ]
+
+  @spec callbacks() :: [atom()]
+  def callbacks, do: @callbacks
+
   @impl Julep
   def init(opts) do
-    {:ok,
-     %{
-       test: Keyword.fetch!(opts, :test),
-       on_disconnect: Keyword.get(opts, :on_disconnect, :reconnect),
-       on_upgrade: Keyword.get(opts, :on_upgrade),
-       header: Keyword.get(opts, :header),
-       connect_header: Keyword.get(opts, :connect_header),
-       connects: 0
-     }}
+    {test, answers} = Keyword.pop!(opts, :test)
+    {:ok, %{test: test, answers: Map.new(Keyword.validate!(answers, @callbacks)), connects: 0}}
   end
 
   @impl Julep
   def handle_upgrade(response, state) do
     send(state.test, {:upgraded, response})
-
-    case state.on_upgrade do
-      nil -> {:noreply, state}
-      {:stop, reason} -> {:stop, reason, state}
-    end
+    answer(state, :handle_upgrade, [response], fn -> {:noreply, state} end)
   end
 
   @impl Julep
   def handle_connect(state) do
     state = %{state | connects: state.connects + 1}
     send(state.test, {:connected, state.connects})
-    {:noreply, state}
+    answer(state, :handle_connect, [], fn -> {:noreply, state} end)
   end
 
   @impl Julep
-  def handle_frame({type, payload}, state) do
+  def handle_frame({type, payload} = frame, state) do
     send(state.test, {:frame, type, payload})
-    {:noreply, state}
+    answer(state, :handle_frame, [frame], fn -> {:noreply, state} end)
   end
 
   @impl Julep
   def handle_disconnect(reason, state) do
     send(state.test, {:disconnected, reason})
-
-    case state.on_disconnect do
-      :reconnect -> {:reconnect, state}
-      {:stop, stop_reason} -> {:stop, stop_reason, state}
-    end
+    answer(state, :handle_disconnect, [reason], fn -> {:reconnect, state} end)
   end
 
   @impl Julep
-  def handle_call({:send, frames}, _from, state), do: {:reply, :sent, state, {:send, frames}}
-
-  def handle_call({:reply_later, reply}, from, state) do
-    GenServer.reply(from, reply)
-    {:noreply, state}
+  def handle_call(request, from, state) do
+    answer(state, :handle_call, [request, from], fn ->
+      {:send, frames} = request
+      {:reply, :sent, state, {:send, frames}}
+    end)
   end
 
-  def handle_call({:stop, reason, reply}, _from, state), do: {:stop, reason, reply, state}
-
   @impl Julep
-  def handle_cast({:send, frames}, state), do: {:noreply, state, {:send, frames}}
-  def handle_cast({:stop, reason}, state), do: {:stop, reason, state}
+  def handle_cast(request, state) do
+    answer(state, :handle_cast, [request], fn ->
+      {:send, frames} = request
+      {:noreply, state, {:send, frames}}
+    end)
+  end
 
   @impl Julep
   def handle_info(message, state) do
     send(state.test, {:info, message})
-    {:noreply, state}
+    answer(state, :handle_info, [message], fn -> {:noreply, state} end)
   end
 
   @impl Julep
-  def terminate(reason, state), do: send(state.test, {:terminated, reason})
-
-  @impl Julep
-  def prepare(:upgrade, request, %{header: {:fresh, name}} = state) do
-    value = Integer.to_string(System.unique_integer([:positive]))
-    send(state.test, {:upgrade_prepared, name, value})
-    %{request | headers: [{name, value} | request.headers]}
+  def terminate(reason, state) do
+    send(state.test, {:terminated, reason})
+    answer(state, :terminate, [reason], fn -> :ok end)
   end
 
-  def prepare(:upgrade, request, %{header: {name, value}}),
-    do: %{request | headers: [{name, value} | request.headers]}
+  @impl Julep
+  def prepare(stage, request, state) do
+    send(state.test, {:prepared, stage, self()})
+    answer(state, :prepare, [stage, request], fn -> request end)
+  end
 
-  def prepare(:connect, request, state) do
-    send(state.test, {:connect_prepared_in, self()})
-
-    case state.connect_header do
-      {name, value} -> %{request | headers: [{name, value} | request.headers]}
-      nil -> request
+  defp answer(state, callback, args, default) do
+    case state.answers do
+      %{^callback => answer} -> apply(answer, args ++ [state])
+      _answers -> default.()
     end
   end
-
-  def prepare(_stage, request, _state), do: request
 end
