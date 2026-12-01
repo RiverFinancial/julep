@@ -13,6 +13,9 @@ Initial release.
 
 Since `0.1.0-rc.1`:
 
+  * Added: `c:Julep.handle_upgrade/2`, an optional callback that receives the
+    server's response to the upgrade as a `Julep.Response`, with the subprotocol
+    it chose.
   * Added: `:max_frame_size`, an option that drops the connection when the
     server sends a text or binary frame over a given size. There is no limit
     unless it is set.

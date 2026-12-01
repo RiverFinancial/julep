@@ -5,6 +5,7 @@ defmodule Julep.TestClient do
   # Its :arg is a keyword list:
   #   :test          - the pid to report to (required)
   #   :on_disconnect - :reconnect (default) or {:stop, reason}
+  #   :on_upgrade    - {:stop, reason} to stop when the upgrade is accepted
   #   :header         - {name, value} to add to the upgrade request, or
   #                     {:fresh, name} for a new value on every attempt
   #   :connect_header - {name, value} to add to the proxy's CONNECT request
@@ -20,10 +21,21 @@ defmodule Julep.TestClient do
      %{
        test: Keyword.fetch!(opts, :test),
        on_disconnect: Keyword.get(opts, :on_disconnect, :reconnect),
+       on_upgrade: Keyword.get(opts, :on_upgrade),
        header: Keyword.get(opts, :header),
        connect_header: Keyword.get(opts, :connect_header),
        connects: 0
      }}
+  end
+
+  @impl Julep
+  def handle_upgrade(response, state) do
+    send(state.test, {:upgraded, response})
+
+    case state.on_upgrade do
+      nil -> {:noreply, state}
+      {:stop, reason} -> {:stop, reason, state}
+    end
   end
 
   @impl Julep

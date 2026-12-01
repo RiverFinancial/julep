@@ -6,6 +6,7 @@ defmodule Julep.HandlerTest do
   defmodule Scripted do
     # Every callback returns the result held as its state.
     def init(result), do: {:ok, result}
+    def handle_upgrade(_response, result), do: result
     def handle_connect(result), do: result
     def handle_frame(_frame, result), do: result
     def handle_cast(_request, result), do: result
@@ -50,7 +51,7 @@ defmodule Julep.HandlerTest do
     end
   end
 
-  describe "handle_connect/1, handle_frame/2, handle_cast/2 and handle_info/2" do
+  describe "handle_upgrade/2, handle_connect/1, handle_frame/2, handle_cast/2 and handle_info/2" do
     test "do nothing for {:noreply, state}" do
       for result <- results({:noreply, :next}) do
         assert {%Handler{state: :next}, :none} = result
@@ -106,6 +107,7 @@ defmodule Julep.HandlerTest do
     handler = handler(result)
 
     [
+      Handler.handle_upgrade(handler, %Julep.Response{}),
       Handler.handle_connect(handler),
       Handler.handle_frame(handler, {:text, "hi"}),
       Handler.handle_cast(handler, :request),

@@ -272,7 +272,7 @@ defmodule Julep.Server do
     end)
   end
 
-  defp handle_event(:upgraded, %State{phase: :upgrading} = state) do
+  defp handle_event({:upgraded, response}, %State{phase: :upgrading} = state) do
     since = Telemetry.emit_connect_stop_event(state.metadata, state.since, state.attempt, :ok)
 
     state =
@@ -288,7 +288,13 @@ defmodule Julep.Server do
         waiters: Waiters.resolve(state.waiters, :ok)
       })
 
-    apply_handler(state, Handler.handle_connect(state.handler))
+    case apply_handler(state, Handler.handle_upgrade(state.handler, response)) do
+      {:noreply, %State{phase: :connected} = state} ->
+        apply_handler(state, Handler.handle_connect(state.handler))
+
+      result ->
+        result
+    end
   end
 
   defp handle_event({:frame, {type, _payload} = frame}, %State{phase: :connected} = state)

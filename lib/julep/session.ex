@@ -5,6 +5,7 @@ defmodule Julep.Session do
 
   alias Julep.FrameCheck
   alias Julep.Reason
+  alias Julep.Response
 
   @enforce_keys [:conn, :ref]
   defstruct [
@@ -27,7 +28,8 @@ defmodule Julep.Session do
           frame_check: FrameCheck.t()
         }
 
-  @type event :: :upgraded | {:frame, Mint.WebSocket.frame()} | {:error, term()}
+  @type event ::
+          {:upgraded, Response.t()} | {:frame, Mint.WebSocket.frame()} | {:error, term()}
 
   @spec upgrade(Mint.HTTP.t(), Julep.Plan.upgrade(), FrameCheck.t()) ::
           {:ok, t()} | {:error, term()}
@@ -132,8 +134,11 @@ defmodule Julep.Session do
 
   defp upgrade_responses([{:done, ref} | _rest], %{ref: ref} = session) do
     case check_subprotocol(session.upgrade_headers, session.subprotocols) do
-      {:ok, _subprotocol} -> establish(session)
-      {:error, reason} -> {:error, session, {:upgrade_error, reason}}
+      {:ok, subprotocol} ->
+        establish(session, %Response{subprotocol: subprotocol, headers: session.upgrade_headers})
+
+      {:error, reason} ->
+        {:error, session, {:upgrade_error, reason}}
     end
   end
 
@@ -170,8 +175,8 @@ defmodule Julep.Session do
   #
   # Dialyzer concludes that Mint.WebSocket.new/4 never succeeds, for any caller,
   # though every connection goes through it; the warning is silenced here only.
-  @dialyzer {:nowarn_function, establish: 1}
-  defp establish(session) do
+  @dialyzer {:nowarn_function, establish: 2}
+  defp establish(session, response) do
     case Mint.WebSocket.new(session.conn, session.ref, 101, session.upgrade_headers) do
       {:ok, conn, websocket} ->
         early_data = IO.iodata_to_binary(session.early_data)
@@ -185,7 +190,7 @@ defmodule Julep.Session do
         }
 
         {session, events} = decode(early_data, session)
-        {:ok, session, [:upgraded | events]}
+        {:ok, session, [{:upgraded, response} | events]}
 
       {:error, conn, error} ->
         {:error, %{session | conn: conn}, {:upgrade_error, Reason.error_from_mint(error)}}

@@ -21,6 +21,10 @@ defmodule Julep.Handler do
   def prepare(%__MODULE__{module: module, state: state}, stage, request),
     do: module.prepare(stage, request, state)
 
+  @spec handle_upgrade(t(), Julep.Response.t()) :: {t(), action()}
+  def handle_upgrade(%__MODULE__{} = handler, response),
+    do: result(handler, handler.module.handle_upgrade(response, handler.state))
+
   @spec handle_connect(t()) :: {t(), action()}
   def handle_connect(%__MODULE__{} = handler),
     do: result(handler, handler.module.handle_connect(handler.state))

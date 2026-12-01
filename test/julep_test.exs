@@ -7,6 +7,7 @@ defmodule JulepTest do
   alias Julep.Plan
   alias Julep.Policy
   alias Julep.Proxy
+  alias Julep.Response
   alias Julep.TestClient
   alias Julep.TestProxy
   alias Julep.TestRawServer
@@ -661,6 +662,48 @@ defmodule JulepTest do
     end
   end
 
+  describe "handle_upgrade/2" do
+    test "receives the server's response, with the subprotocol it chose, before handle_connect/1" do
+      url = ws_url(TestServer.start(self(), {:subprotocol, "v1"}))
+
+      start_client(url: url, subprotocols: ["v2", "v1"])
+
+      # Whichever of the two callbacks the client reported first.
+      assert_receive {callback, response} when callback in [:upgraded, :connected]
+      assert callback == :upgraded
+      assert %Response{subprotocol: "v1"} = response
+      assert {"sec-websocket-protocol", "v1"} in response.headers
+    end
+
+    test "receives no subprotocol when the server chooses none" do
+      start_client(url: ws_url(TestServer.start(self(), :idle)), subprotocols: ["v2", "v1"])
+
+      assert_receive {:upgraded, %Response{subprotocol: nil}}
+    end
+
+    test "runs again for every connection" do
+      start_client(url: ws_url(TestServer.start(self(), :manual)))
+      assert_receive {:upgraded, %Response{}}
+      assert_receive {:server, server}
+
+      send(server, :close)
+
+      assert_receive {:connected, 2}
+      assert_receive {:upgraded, %Response{}}
+    end
+
+    @tag :capture_log
+    test "skips handle_connect/1 when it stops the client" do
+      Process.flag(:trap_exit, true)
+      url = ws_url(TestServer.start(self(), :idle))
+
+      client = start_client(url: url, on_upgrade: {:stop, :refused})
+
+      assert_receive {:EXIT, ^client, :refused}
+      refute_received {:connected, _count}
+    end
+  end
+
   describe "stale messages" do
     test "ignores a timer that fires in a phase it no longer applies to" do
       client = start_client(url: ws_url(TestServer.start(self(), :idle)))
@@ -944,7 +987,9 @@ defmodule JulepTest do
     do: [{:binary, :binary.copy(<<0>>, 32 * 1024 * 1024)}, {:text, "blocked"}]
 
   defp client_opts(opts) do
-    {client_opts, opts} = Keyword.split(opts, [:on_disconnect, :header, :connect_header])
+    {client_opts, opts} =
+      Keyword.split(opts, [:on_disconnect, :on_upgrade, :header, :connect_header])
+
     opts = Keyword.put_new(opts, :backoff, fn _failures -> 0 end)
     [arg: [test: self()] ++ client_opts] ++ opts
   end

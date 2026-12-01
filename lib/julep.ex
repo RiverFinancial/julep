@@ -50,7 +50,8 @@ defmodule Julep do
   If you need to authenticate or subscribe, send the frames from
   `c:handle_connect/1`, which runs every time the WebSocket opens, including
   after a reconnect. To add headers to the upgrade request, such as a signature
-  that must be fresh on every attempt, define `c:prepare/3`.
+  that must be fresh on every attempt, define `c:prepare/3`. To read the server's
+  response to it, such as the subprotocol it chose, define `c:handle_upgrade/2`.
 
   ### Sending and receiving frames
 
@@ -94,8 +95,8 @@ defmodule Julep do
   `use Julep` defines the others to do nothing, except `c:handle_call/3`, which
   stops the client with `{:bad_call, request}` as a GenServer does.
 
-  `c:handle_connect/1`, `c:handle_frame/2`, `c:handle_cast/2` and
-  `c:handle_info/2` return a `t:result/0`.
+  `c:handle_upgrade/2`, `c:handle_connect/1`, `c:handle_frame/2`,
+  `c:handle_cast/2` and `c:handle_info/2` return a `t:result/0`.
 
   ## Proxies
 
@@ -150,8 +151,8 @@ defmodule Julep do
   @type action :: {:send, frame() | [frame()]}
 
   @typedoc """
-  What `c:handle_connect/1`, `c:handle_frame/2`, `c:handle_cast/2` and
-  `c:handle_info/2` return.
+  What `c:handle_upgrade/2`, `c:handle_connect/1`, `c:handle_frame/2`,
+  `c:handle_cast/2` and `c:handle_info/2` return.
 
     * `{:noreply, state}` - carries on.
     * `{:noreply, state, {:send, frame_or_frames}}` - sends them, then carries
@@ -231,6 +232,17 @@ defmodule Julep do
   @callback init(arg :: term()) :: {:ok, state :: term()}
 
   @doc """
+  Receives the server's response when it accepts the upgrade, before
+  `c:handle_connect/1` runs.
+
+  This is the place to read the subprotocol the server chose, or any other
+  header of its response, and keep it in the state. See `Julep.Response`.
+
+  Stopping here, or sending a close, skips `c:handle_connect/1`.
+  """
+  @callback handle_upgrade(Julep.Response.t(), state :: term()) :: result()
+
+  @doc """
   Runs when the WebSocket upgrade succeeds, before any frame from the server is
   handled.
 
@@ -294,7 +306,8 @@ defmodule Julep do
   """
   @callback prepare(stage(), Request.t(), state :: term()) :: Request.t()
 
-  @optional_callbacks handle_connect: 1,
+  @optional_callbacks handle_upgrade: 2,
+                      handle_connect: 1,
                       handle_call: 3,
                       handle_cast: 2,
                       handle_info: 2,
@@ -508,6 +521,9 @@ defmodule Julep do
       end
 
       @impl Julep
+      def handle_upgrade(_response, state), do: {:noreply, state}
+
+      @impl Julep
       def handle_connect(state), do: {:noreply, state}
 
       @impl Julep
@@ -526,6 +542,7 @@ defmodule Julep do
       def prepare(_stage, request, _state), do: request
 
       defoverridable child_spec: 1,
+                     handle_upgrade: 2,
                      handle_connect: 1,
                      handle_call: 3,
                      handle_cast: 2,

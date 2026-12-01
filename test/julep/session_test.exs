@@ -1,6 +1,7 @@
 defmodule Julep.SessionTest do
   use ExUnit.Case, async: true
 
+  alias Julep.Response
   alias Julep.Session
 
   # Mint has no process of its own, so the test holds the connection and plays
@@ -43,21 +44,22 @@ defmodule Julep.SessionTest do
       assert {:ok, session, []} = stream(session)
 
       :ok = :gen_tcp.send(socket, rest)
-      assert {:ok, %Session{}, [:upgraded]} = stream(session)
+      assert {:ok, %Session{}, [{:upgraded, _response}]} = stream(session)
     end
 
     test "reports :upgraded on a 101" do
       {session, socket, request} = request()
       :ok = :gen_tcp.send(socket, response(request))
 
-      assert {:ok, %Session{}, [:upgraded]} = stream(session)
+      assert {:ok, %Session{}, [{:upgraded, _response}]} = stream(session)
     end
 
     test "returns the frames that arrive with the 101" do
       {session, socket, request} = request()
       :ok = :gen_tcp.send(socket, [response(request), <<0x81, 5, "early">>])
 
-      assert {:ok, %Session{}, [:upgraded, {:frame, {:text, "early"}}]} = stream(session)
+      assert {:ok, %Session{}, [{:upgraded, _response}, {:frame, {:text, "early"}}]} =
+               stream(session)
     end
 
     test "fails at the status line for any other status" do
@@ -87,11 +89,13 @@ defmodule Julep.SessionTest do
       assert {:error, %Session{}, {:upgrade_error, :invalid_nonce}} = stream(session)
     end
 
-    test "accepts a subprotocol the request asked for" do
+    test "reports the subprotocol the server chose and the headers of its response" do
       {session, socket, request} = request([{"sec-websocket-protocol", "v2, v1"}])
       :ok = :gen_tcp.send(socket, response(request, "sec-websocket-protocol: v1\r\n"))
 
-      assert {:ok, %Session{}, [:upgraded]} = stream(session)
+      assert {:ok, %Session{}, [{:upgraded, response}]} = stream(session)
+      assert %Response{subprotocol: "v1"} = response
+      assert {"upgrade", "websocket"} in response.headers
     end
 
     test "accepts one asked for in a header of its own, whatever the case of its name" do
@@ -99,14 +103,14 @@ defmodule Julep.SessionTest do
       {session, socket, request} = request(headers)
       :ok = :gen_tcp.send(socket, response(request, "sec-websocket-protocol: v1\r\n"))
 
-      assert {:ok, %Session{}, [:upgraded]} = stream(session)
+      assert {:ok, %Session{}, [{:upgraded, _response}]} = stream(session)
     end
 
-    test "accepts a server that chooses none of the subprotocols asked for" do
+    test "reports no subprotocol for a server that chooses none of those asked for" do
       {session, socket, request} = request([{"sec-websocket-protocol", "v2, v1"}])
       :ok = :gen_tcp.send(socket, response(request))
 
-      assert {:ok, %Session{}, [:upgraded]} = stream(session)
+      assert {:ok, %Session{}, [{:upgraded, %Response{subprotocol: nil}}]} = stream(session)
     end
 
     test "reports an upgrade error for a subprotocol the request did not ask for" do
@@ -248,7 +252,7 @@ defmodule Julep.SessionTest do
   defp upgraded do
     {session, socket, request} = request()
     :ok = :gen_tcp.send(socket, response(request))
-    {:ok, session, [:upgraded]} = stream(session)
+    {:ok, session, [{:upgraded, _response}]} = stream(session)
     {session, socket}
   end
 
