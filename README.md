@@ -25,7 +25,7 @@ Requires Elixir 1.17 or later. Tested on OTP 27 to 29.
 ```elixir
 def deps do
   [
-    {:julep, "~> 0.1.0-rc.1"}
+    {:julep, "~> 0.1.0-rc.2"}
   ]
 end
 ```
