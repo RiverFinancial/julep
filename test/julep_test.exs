@@ -10,7 +10,7 @@ defmodule JulepTest do
 
   describe "start_link/2" do
     test "connects and exchanges frames" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :echo)))
+      client = connect_client!(url: ws_url(TestServer.start(echo: true)))
 
       GenServer.cast(client, {:send, {:text, "hello"}})
 
@@ -18,7 +18,7 @@ defmodule JulepTest do
     end
 
     test "connects over TLS with peer verification" do
-      {port, cacerts} = TestServer.start_tls(self(), :idle)
+      {port, cacerts} = TestServer.start_tls()
 
       start_client!(url: wss_url(port), tls_opts: [cacerts: cacerts])
 
@@ -27,7 +27,7 @@ defmodule JulepTest do
 
     @tag :capture_log
     test "rejects a TLS server that chains to a CA outside the trust store" do
-      {port, _cacerts} = TestServer.start_tls(self(), :idle)
+      {port, _cacerts} = TestServer.start_tls()
 
       start_client!(url: wss_url(port), on_disconnect: {:stop, :normal})
 
@@ -52,7 +52,7 @@ defmodule JulepTest do
     end
 
     test "reports an upgrade answered with another status" do
-      port = TestServer.start(self(), {:reject_upgrade, 403})
+      port = TestServer.start(upgrade: &Plug.Conn.send_resp(&1, 403, "rejected"))
 
       start_client!(url: ws_url(port), on_disconnect: {:stop, :normal})
 
@@ -60,7 +60,7 @@ defmodule JulepTest do
     end
 
     test "reports a URL Mint cannot request without its query" do
-      url = ws_url(TestServer.start(self(), :idle)) <> "?sig=secret value"
+      url = ws_url(TestServer.start()) <> "?sig=secret value"
 
       start_client!(url: url, on_disconnect: {:stop, :normal})
 
@@ -68,7 +68,7 @@ defmodule JulepTest do
     end
 
     test "connects to a server that chooses a subprotocol the client requested" do
-      url = ws_url(TestServer.start(self(), {:subprotocol, "v1"}))
+      url = ws_url(TestServer.start(upgrade: choose("v1")))
 
       start_client!(url: url, subprotocols: ["v2", "v1"])
 
@@ -76,7 +76,7 @@ defmodule JulepTest do
     end
 
     test "connects to a server that chooses a subprotocol requested through prepare/3" do
-      url = ws_url(TestServer.start(self(), {:subprotocol, "v1"}))
+      url = ws_url(TestServer.start(upgrade: choose("v1")))
 
       start_client!(url: url, header: {"sec-websocket-protocol", "v1"})
 
@@ -84,7 +84,7 @@ defmodule JulepTest do
     end
 
     test "refuses a server that chooses a subprotocol the client did not request" do
-      url = ws_url(TestServer.start(self(), {:subprotocol, "v3"}))
+      url = ws_url(TestServer.start(upgrade: choose("v3")))
 
       start_client!(url: url, subprotocols: ["v2", "v1"], on_disconnect: {:stop, :normal})
 
@@ -93,7 +93,7 @@ defmodule JulepTest do
     end
 
     test "sends the prepared upgrade headers" do
-      port = TestServer.start(self(), :idle)
+      port = TestServer.start()
 
       start_client!(url: ws_url(port) <> "?v=1", header: {"x-token", "abc"})
 
@@ -109,7 +109,7 @@ defmodule JulepTest do
 
   describe "reconnecting" do
     test "reconnects after the server closes" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :manual)))
+      client = connect_client!(url: ws_url(TestServer.start()))
       assert_receive {:server, server}
 
       send(server, :close)
@@ -120,7 +120,7 @@ defmodule JulepTest do
     end
 
     test "prepares the upgrade afresh for every attempt" do
-      port = TestServer.start(self(), :manual)
+      port = TestServer.start()
       start_client!(url: ws_url(port), header: {:fresh, "x-attempt"})
       assert_receive {:upgrade_prepared, "x-attempt", first}
       assert_receive {:upgrade, _query, %{"x-attempt" => ^first}}
@@ -134,8 +134,19 @@ defmodule JulepTest do
     end
 
     test "retries a rejected upgrade" do
-      port = TestServer.start(self(), {:manual_reject_upgrade, 403})
-      start_client!(url: ws_url(port))
+      test = self()
+
+      # Holds each upgrade until the test rejects it, so the attempts cannot
+      # run ahead of the assertions.
+      hold = fn conn ->
+        send(test, {:upgrade_pending, self()})
+
+        receive do
+          :reject -> Plug.Conn.send_resp(conn, 403, "rejected")
+        end
+      end
+
+      start_client!(url: ws_url(TestServer.start(upgrade: hold)))
       assert_receive {:upgrade_pending, first}
 
       send(first, :reject)
@@ -151,7 +162,7 @@ defmodule JulepTest do
 
       client =
         start_client!(
-          url: ws_url(TestServer.start(self(), :manual)),
+          url: ws_url(TestServer.start()),
           on_disconnect: {:stop, :gone}
         )
 
@@ -167,7 +178,7 @@ defmodule JulepTest do
 
   describe "frames" do
     test "sends a list of frames in order" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :echo)))
+      client = connect_client!(url: ws_url(TestServer.start(echo: true)))
 
       GenServer.cast(client, {:send, [{:text, "first"}, {:binary, "second"}]})
 
@@ -177,7 +188,7 @@ defmodule JulepTest do
     end
 
     test "delivers frames sent along with the 101, after handle_connect" do
-      start_client!(url: ws_url(TestRawServer.start(self(), <<0x81, 5, "early">>)))
+      start_client!(url: ws_url(TestRawServer.start(<<0x81, 5, "early">>)))
 
       assert_receive message when is_tuple(message) and elem(message, 0) in [:connected, :frame]
       assert message == {:connected, 1}
@@ -185,29 +196,29 @@ defmodule JulepTest do
     end
 
     test "disconnects when the server sends a frame a client must reject" do
-      start_client!(url: ws_url(TestRawServer.start(self())), on_disconnect: {:stop, :normal})
+      start_client!(url: ws_url(TestRawServer.start()), on_disconnect: {:stop, :normal})
       assert_receive {:raw_server, server}
       assert_receive {:connected, 1}
 
-      send(server, {:send, <<0x81, 0x82, 0::32, "ab">>})
+      send(server, {:push, <<0x81, 0x82, 0::32, "ab">>})
 
       assert_receive {:disconnected, {:ws_error, :masked_server_frame}}
       refute_received {:frame, _type, _payload}
     end
 
     test "disconnects on a frame over :max_frame_size without waiting for its payload" do
-      url = ws_url(TestRawServer.start(self()))
+      url = ws_url(TestRawServer.start())
       start_client!(url: url, max_frame_size: 1_000, on_disconnect: {:stop, :normal})
       assert_receive {:raw_server, server}
       assert_receive {:connected, 1}
 
-      send(server, {:send, <<0x82, 126, 1_001::16>>})
+      send(server, {:push, <<0x82, 126, 1_001::16>>})
 
       assert_receive {:disconnected, {:ws_error, :oversized_frame}}
     end
 
     test "disconnects on a text frame that is not UTF-8" do
-      url = ws_url(TestRawServer.start(self(), <<0x81, 2, 0xC3, 0x28>>))
+      url = ws_url(TestRawServer.start(<<0x81, 2, 0xC3, 0x28>>))
       start_client!(url: url, on_disconnect: {:stop, :normal})
 
       assert_receive {:disconnected, {:ws_error, :invalid_utf8}}
@@ -215,7 +226,7 @@ defmodule JulepTest do
     end
 
     test "answers server pings without passing them to the handler" do
-      client = start_client!(url: ws_url(TestServer.start(self(), :manual)))
+      client = start_client!(url: ws_url(TestServer.start()))
       assert_receive {:server, server}
 
       send(server, {:push, {:ping, "are you there"}})
@@ -231,7 +242,7 @@ defmodule JulepTest do
     @tag :capture_log
     test "crashes with NotConnectedError when sending while not connected" do
       Process.flag(:trap_exit, true)
-      port = TestServer.start(self(), :manual)
+      port = TestServer.start()
       client = start_client!(url: ws_url(port), backoff: fn _failures -> :timer.minutes(1) end)
       assert_receive {:server, server}
       send(server, :close)
@@ -245,7 +256,7 @@ defmodule JulepTest do
 
   describe "send/3" do
     test "writes a frame and returns once it is written" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :echo)))
+      client = connect_client!(url: ws_url(TestServer.start(echo: true)))
 
       assert :ok == Julep.send(client, {:text, "hello"})
 
@@ -253,7 +264,7 @@ defmodule JulepTest do
     end
 
     test "writes a list of frames in order" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :echo)))
+      client = connect_client!(url: ws_url(TestServer.start(echo: true)))
 
       assert :ok == Julep.send(client, [{:text, "one"}, {:binary, ["t", "wo"]}])
 
@@ -271,7 +282,7 @@ defmodule JulepTest do
     end
 
     test "starts the closing handshake, after which nothing more can be sent" do
-      url = ws_url(TestRawServer.start(self()))
+      url = ws_url(TestRawServer.start())
       client = connect_client!(url: url, close_timeout: :timer.minutes(1))
 
       assert :ok == Julep.send(client, :close)
@@ -286,7 +297,7 @@ defmodule JulepTest do
     end
 
     test "closes with a reason alone" do
-      client = connect_client!(url: ws_url(TestRawServer.start(self())), close_timeout: 500)
+      client = connect_client!(url: ws_url(TestRawServer.start()), close_timeout: 500)
 
       assert :ok == Julep.send(client, {:close, "bye"})
 
@@ -294,7 +305,7 @@ defmodule JulepTest do
     end
 
     test "closes with a code and an iodata reason" do
-      client = connect_client!(url: ws_url(TestRawServer.start(self())), close_timeout: 500)
+      client = connect_client!(url: ws_url(TestRawServer.start()), close_timeout: 500)
 
       assert :ok == Julep.send(client, {:close, 1_001, ["go", ~c"ing"]})
 
@@ -302,7 +313,7 @@ defmodule JulepTest do
     end
 
     test "returns an error for a ping over 125 bytes and drops the connection" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :idle)))
+      client = connect_client!(url: ws_url(TestServer.start()))
 
       assert {:error, {:ws_error, :payload_too_large}} ==
                Julep.send(client, {:ping, String.duplicate("a", 126)})
@@ -319,7 +330,7 @@ defmodule JulepTest do
     end
 
     test "raises in the caller for a malformed frame and leaves the client running" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :echo)))
+      client = connect_client!(url: ws_url(TestServer.start(echo: true)))
 
       assert_raise FunctionClauseError, fn -> Julep.send(client, {:txt, "hello"}) end
 
@@ -330,7 +341,7 @@ defmodule JulepTest do
 
   describe "cast/2" do
     test "writes a frame without waiting" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :echo)))
+      client = connect_client!(url: ws_url(TestServer.start(echo: true)))
 
       assert :ok == Julep.cast(client, {:text, "hello"})
 
@@ -338,7 +349,7 @@ defmodule JulepTest do
     end
 
     test "disconnects when a write fails" do
-      url = ws_url(TestServer.start(self(), :idle))
+      url = ws_url(TestServer.start())
       client = connect_client!(url: url, on_disconnect: {:stop, :normal})
 
       # Mint refuses to encode a ping over 125 bytes, which fails the write at
@@ -363,8 +374,8 @@ defmodule JulepTest do
 
   describe "proxies" do
     test "tunnels wss through an http proxy" do
-      {origin, cacerts} = TestServer.start_tls(self(), :echo)
-      proxy = proxy("http://127.0.0.1:#{TestProxy.start(self())}")
+      {origin, cacerts} = TestServer.start_tls(echo: true)
+      proxy = proxy("http://127.0.0.1:#{TestProxy.start()}")
 
       client = start_client!(url: wss_url(origin), proxy: proxy, tls_opts: [cacerts: cacerts])
 
@@ -376,8 +387,8 @@ defmodule JulepTest do
     end
 
     test "tunnels through an https proxy verified apart from the origin" do
-      {origin, origin_cacerts} = TestServer.start_tls(self(), :echo)
-      {proxy_port, proxy_cacerts} = TestProxy.start_tls(self())
+      {origin, origin_cacerts} = TestServer.start_tls(echo: true)
+      {proxy_port, proxy_cacerts} = TestProxy.start_tls()
       proxy = proxy("https://localhost:#{proxy_port}", tls_opts: [cacerts: proxy_cacerts])
 
       start_client!(url: wss_url(origin), proxy: proxy, tls_opts: [cacerts: origin_cacerts])
@@ -387,8 +398,8 @@ defmodule JulepTest do
     end
 
     test "sends proxy credentials and prepared headers on the CONNECT request only" do
-      {origin, cacerts} = TestServer.start_tls(self(), :idle)
-      proxy = proxy("http://user:p%40ss@127.0.0.1:#{TestProxy.start(self())}")
+      {origin, cacerts} = TestServer.start_tls()
+      proxy = proxy("http://user:p%40ss@127.0.0.1:#{TestProxy.start()}")
 
       client =
         start_client!(
@@ -411,7 +422,7 @@ defmodule JulepTest do
     test "fails every attempt to proxy a ws:// URL without contacting the proxy" do
       start_client!(
         url: ws_url(TestServer.free_port()),
-        proxy: proxy("http://127.0.0.1:#{TestProxy.start(self())}"),
+        proxy: proxy("http://127.0.0.1:#{TestProxy.start()}"),
         on_disconnect: {:stop, :normal}
       )
 
@@ -420,7 +431,7 @@ defmodule JulepTest do
     end
 
     test "reports a refused CONNECT as tunnel_failed" do
-      proxy = proxy("http://127.0.0.1:#{TestProxy.start(self(), {:reject, 407})}")
+      proxy = proxy("http://127.0.0.1:#{TestProxy.start({:reject, 407})}")
 
       start_client!(
         url: wss_url(TestServer.free_port()),
@@ -433,7 +444,7 @@ defmodule JulepTest do
 
     @tag :capture_log
     test "rejects an https proxy outside the trust store before CONNECT" do
-      {proxy_port, _cacerts} = TestProxy.start_tls(self())
+      {proxy_port, _cacerts} = TestProxy.start_tls()
 
       start_client!(
         url: wss_url(TestServer.free_port()),
@@ -447,7 +458,7 @@ defmodule JulepTest do
 
     @tag :capture_log
     test "rejects an https proxy whose certificate names another host" do
-      {proxy_port, cacerts} = TestProxy.start_tls(self())
+      {proxy_port, cacerts} = TestProxy.start_tls()
 
       start_client!(
         url: wss_url(TestServer.free_port()),
@@ -461,8 +472,8 @@ defmodule JulepTest do
 
     @tag :capture_log
     test "does not extend trust in the proxy to the origin" do
-      {origin, _origin_cacerts} = TestServer.start_tls(self(), :idle)
-      {proxy_port, proxy_cacerts} = TestProxy.start_tls(self())
+      {origin, _origin_cacerts} = TestServer.start_tls()
+      {proxy_port, proxy_cacerts} = TestProxy.start_tls()
       proxy = proxy("https://localhost:#{proxy_port}", tls_opts: [cacerts: proxy_cacerts])
 
       start_client!(url: wss_url(origin), proxy: proxy, on_disconnect: {:stop, :normal})
@@ -475,7 +486,7 @@ defmodule JulepTest do
     test "drops a malformed CONNECT header's value from the disconnect reason" do
       start_client!(
         url: wss_url(TestServer.free_port()),
-        proxy: proxy("http://127.0.0.1:#{TestProxy.start(self())}"),
+        proxy: proxy("http://127.0.0.1:#{TestProxy.start()}"),
         connect_header: {"proxy-authorization", "Basic secret\r\n"},
         on_disconnect: {:stop, :normal}
       )
@@ -486,8 +497,8 @@ defmodule JulepTest do
     end
 
     test "sends keepalive pings through the tunnel" do
-      {origin, cacerts} = TestServer.start_tls(self(), :idle)
-      proxy = proxy("http://127.0.0.1:#{TestProxy.start(self())}")
+      {origin, cacerts} = TestServer.start_tls()
+      proxy = proxy("http://127.0.0.1:#{TestProxy.start()}")
 
       start_client!(
         url: wss_url(origin),
@@ -502,21 +513,21 @@ defmodule JulepTest do
 
   describe "keepalive and idle" do
     test "pings the server at the keepalive interval" do
-      start_client!(url: ws_url(TestServer.start(self(), :idle)), keepalive: 10)
+      start_client!(url: ws_url(TestServer.start()), keepalive: 10)
 
       assert_receive :server_pinged
       assert_receive :server_pinged
     end
 
     test "drops a connection that stays idle, then reconnects" do
-      connect_client!(url: ws_url(TestServer.start(self(), :idle)), idle_timeout: 50)
+      connect_client!(url: ws_url(TestServer.start()), idle_timeout: 50)
 
       assert_receive {:disconnected, :idle_timeout}
       assert_receive {:connected, 2}
     end
 
     test "counts pongs answering keepalive pings as liveness" do
-      url = ws_url(TestServer.start(self(), :idle))
+      url = ws_url(TestServer.start())
       attach([[:julep, :frame, :received]], url)
       client = connect_client!(url: url, keepalive: 10, idle_timeout: :timer.minutes(1))
 
@@ -533,7 +544,7 @@ defmodule JulepTest do
 
   describe "closing" do
     test "disconnects with :local_close once the server answers the client's close" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :echo)))
+      client = connect_client!(url: ws_url(TestServer.start(echo: true)))
 
       GenServer.cast(client, {:send, {:close, 1000, "done"}})
 
@@ -541,7 +552,7 @@ defmodule JulepTest do
     end
 
     test "gives up on a close the server never answers" do
-      client = connect_client!(url: ws_url(TestRawServer.start(self())), close_timeout: 50)
+      client = connect_client!(url: ws_url(TestRawServer.start()), close_timeout: 50)
 
       GenServer.cast(client, {:send, :close})
 
@@ -550,7 +561,7 @@ defmodule JulepTest do
     end
 
     test "drops data frames that arrive after the client's close" do
-      url = ws_url(TestRawServer.start(self()))
+      url = ws_url(TestRawServer.start())
       attach([[:julep, :frame, :received]], url)
       client = start_client!(url: url, close_timeout: :timer.minutes(1))
       assert_receive {:raw_server, server}
@@ -558,7 +569,7 @@ defmodule JulepTest do
       GenServer.cast(client, {:send, :close})
       assert_receive {:raw_frame, :close}
 
-      send(server, {:send, <<0x81, 4, "late">>})
+      send(server, {:push, <<0x81, 4, "late">>})
 
       # The client reports the frame, would pass it to the handler, and only
       # then answers a call, so nothing about it can still be on its way.
@@ -568,13 +579,13 @@ defmodule JulepTest do
     end
 
     test "still answers pings while waiting for the server's close" do
-      client = start_client!(url: ws_url(TestRawServer.start(self())))
+      client = start_client!(url: ws_url(TestRawServer.start()))
       assert_receive {:raw_server, server}
       assert_receive {:connected, 1}
       GenServer.cast(client, {:send, :close})
       assert_receive {:raw_frame, :close}
 
-      send(server, {:send, <<0x89, 2, "hi">>})
+      send(server, {:push, <<0x89, 2, "hi">>})
 
       assert_receive {:raw_frame, :pong}
     end
@@ -582,7 +593,7 @@ defmodule JulepTest do
     @tag :capture_log
     test "crashes with NotConnectedError when sending after the client's close" do
       Process.flag(:trap_exit, true)
-      client = connect_client!(url: ws_url(TestRawServer.start(self())))
+      client = connect_client!(url: ws_url(TestRawServer.start()))
 
       GenServer.cast(client, {:send, [:close, {:text, "too late"}]})
 
@@ -592,14 +603,14 @@ defmodule JulepTest do
 
   describe "callbacks" do
     test "handle_call replies and sends the returned frames" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :echo)))
+      client = connect_client!(url: ws_url(TestServer.start(echo: true)))
 
       assert GenServer.call(client, {:send, {:text, "ack"}}) == :sent
       assert_receive {:frame, :text, "ack"}
     end
 
     test "handle_call can leave the reply to GenServer.reply/2" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :idle)))
+      client = connect_client!(url: ws_url(TestServer.start()))
 
       assert GenServer.call(client, {:reply_later, :later}) == :later
     end
@@ -607,7 +618,7 @@ defmodule JulepTest do
     @tag :capture_log
     test "handle_call can reply and stop the client" do
       Process.flag(:trap_exit, true)
-      client = connect_client!(url: ws_url(TestServer.start(self(), :idle)))
+      client = connect_client!(url: ws_url(TestServer.start()))
 
       assert GenServer.call(client, {:stop, :done, :bye}) == :bye
 
@@ -616,7 +627,7 @@ defmodule JulepTest do
     end
 
     test "handle_info receives messages that are not the client's own" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :idle)))
+      client = connect_client!(url: ws_url(TestServer.start()))
 
       send(client, {:hello, 1})
 
@@ -626,7 +637,7 @@ defmodule JulepTest do
     @tag :capture_log
     test "a callback can stop the client" do
       Process.flag(:trap_exit, true)
-      client = connect_client!(url: ws_url(TestServer.start(self(), :idle)))
+      client = connect_client!(url: ws_url(TestServer.start()))
 
       GenServer.cast(client, {:stop, :done})
 
@@ -637,7 +648,7 @@ defmodule JulepTest do
 
   describe "handle_upgrade/2" do
     test "receives the server's response, with the subprotocol it chose, before handle_connect/1" do
-      url = ws_url(TestServer.start(self(), {:subprotocol, "v1"}))
+      url = ws_url(TestServer.start(upgrade: choose("v1")))
 
       start_client!(url: url, subprotocols: ["v2", "v1"])
 
@@ -649,13 +660,13 @@ defmodule JulepTest do
     end
 
     test "receives no subprotocol when the server chooses none" do
-      start_client!(url: ws_url(TestServer.start(self(), :idle)), subprotocols: ["v2", "v1"])
+      start_client!(url: ws_url(TestServer.start()), subprotocols: ["v2", "v1"])
 
       assert_receive {:upgraded, %Response{subprotocol: nil}}
     end
 
     test "runs again for every connection" do
-      start_client!(url: ws_url(TestServer.start(self(), :manual)))
+      start_client!(url: ws_url(TestServer.start()))
       assert_receive {:upgraded, %Response{}}
       assert_receive {:server, server}
 
@@ -668,7 +679,7 @@ defmodule JulepTest do
     @tag :capture_log
     test "skips handle_connect/1 when it stops the client" do
       Process.flag(:trap_exit, true)
-      url = ws_url(TestServer.start(self(), :idle))
+      url = ws_url(TestServer.start())
 
       client = start_client!(url: url, on_upgrade: {:stop, :refused})
 
@@ -679,7 +690,7 @@ defmodule JulepTest do
 
   describe "stale messages" do
     test "ignores an idle timer that fired just before a frame armed it again" do
-      url = ws_url(TestServer.start(self(), :manual))
+      url = ws_url(TestServer.start())
       client = connect_client!(url: url, idle_timeout: :timer.minutes(1))
       assert_receive {:server, server}
       fired = timer_message(client, :idle)
@@ -694,7 +705,7 @@ defmodule JulepTest do
     end
 
     test "ignores an idle timer that fires while waiting for the server's close" do
-      url = ws_url(TestRawServer.start(self()))
+      url = ws_url(TestRawServer.start())
       opts = [idle_timeout: :timer.minutes(1), close_timeout: :timer.minutes(1)]
       client = connect_client!([url: url] ++ opts)
       assert :ok == Julep.send(client, :close)
@@ -706,7 +717,7 @@ defmodule JulepTest do
     end
 
     test "keeps late socket messages from handle_info/2" do
-      client = connect_client!(url: ws_url(TestServer.start(self(), :idle)))
+      client = connect_client!(url: ws_url(TestServer.start()))
       socket = make_ref()
 
       send(client, {:tcp, socket, "late"})
@@ -725,7 +736,7 @@ defmodule JulepTest do
   describe "crash reports" do
     test "leave out the URL's query and the socket's bytes" do
       Process.flag(:trap_exit, true)
-      port = TestServer.start(self(), :manual)
+      port = TestServer.start()
 
       log =
         capture_log(fn ->
@@ -759,7 +770,7 @@ defmodule JulepTest do
 
   describe "telemetry" do
     test "spans each connection attempt" do
-      url = ws_url(TestServer.start(self(), :idle))
+      url = ws_url(TestServer.start())
       attach([[:julep, :connect, :start], [:julep, :connect, :stop]], url)
 
       start_client!(url: url)
@@ -775,8 +786,8 @@ defmodule JulepTest do
     end
 
     test "reports the subprotocol the server chose, or that it chose none" do
-      chosen = ws_url(TestServer.start(self(), {:subprotocol, "v1"}))
-      none = ws_url(TestServer.start(self(), :idle))
+      chosen = ws_url(TestServer.start(upgrade: choose("v1")))
+      none = ws_url(TestServer.start())
       attach([[:julep, :connect, :stop]], chosen)
       attach([[:julep, :connect, :stop]], none)
 
@@ -798,7 +809,7 @@ defmodule JulepTest do
     end
 
     test "numbers attempts from 1 again after a dropped connection" do
-      url = ws_url(TestServer.start(self(), :manual))
+      url = ws_url(TestServer.start())
       attach([[:julep, :connect, :start]], url)
       start_client!(url: url)
       assert_receive {:telemetry, [:julep, :connect, :start], _measurements, %{attempt: 1}}
@@ -821,7 +832,7 @@ defmodule JulepTest do
     end
 
     test "reports a dropped connection with how long it lasted and what comes next" do
-      url = ws_url(TestServer.start(self(), :manual))
+      url = ws_url(TestServer.start())
       attach([[:julep, :disconnect]], url)
       start_client!(url: url)
       assert_receive {:server, server}
@@ -835,7 +846,7 @@ defmodule JulepTest do
     end
 
     test "reports frames by type and payload size" do
-      url = ws_url(TestServer.start(self(), :echo))
+      url = ws_url(TestServer.start(echo: true))
       attach([[:julep, :frame, :sent], [:julep, :frame, :received]], url)
       client = connect_client!(url: url)
 
@@ -846,7 +857,7 @@ defmodule JulepTest do
     end
 
     test "reports the URL without its query" do
-      url = ws_url(TestServer.start(self(), :idle))
+      url = ws_url(TestServer.start())
       attach([[:julep, :connect, :start]], url)
 
       start_client!(url: url <> "?sig=secret")
@@ -857,7 +868,7 @@ defmodule JulepTest do
 
   describe "connect/2" do
     test "returns the client once it is connected" do
-      port = TestServer.start(self(), :echo)
+      port = TestServer.start(echo: true)
 
       assert {:ok, client} = Julep.connect(TestClient, client_opts(url: ws_url(port)))
 
@@ -883,7 +894,7 @@ defmodule JulepTest do
 
     test "returns the error when the client fails to start" do
       name = unique_name()
-      url = ws_url(TestServer.start(self(), :idle))
+      url = ws_url(TestServer.start())
       client = start_client!(url: url, name: name)
 
       assert {:error, {:already_started, ^client}} =
@@ -923,7 +934,7 @@ defmodule JulepTest do
 
   describe "wait_until_connected/2" do
     test "returns :ok once connected" do
-      client = start_client!(url: ws_url(TestServer.start(self(), :idle)))
+      client = start_client!(url: ws_url(TestServer.start()))
 
       assert :ok = Julep.wait_until_connected(client)
     end
@@ -944,7 +955,7 @@ defmodule JulepTest do
     end
 
     test "returns an error for a client that has exited" do
-      client = start_client!(url: ws_url(TestServer.start(self(), :idle)))
+      client = start_client!(url: ws_url(TestServer.start()))
       stop_client(client)
 
       assert {:error, :noproc} = Julep.wait_until_connected(client)
@@ -965,7 +976,7 @@ defmodule JulepTest do
 
   # A client whose server has stopped reading, so a large enough write blocks.
   defp start_stalled_client do
-    url = ws_url(TestRawServer.start(self()))
+    url = ws_url(TestRawServer.start())
     client = start_client!(url: url, send_timeout: 100, on_disconnect: {:stop, :normal})
     assert_receive {:raw_server, server}
     assert_receive {:connected, 1}
@@ -983,7 +994,7 @@ defmodule JulepTest do
   # frames fails to write. Mint refuses to encode a ping over 125 bytes.
   defp crash_log(send) do
     Process.flag(:trap_exit, true)
-    url = ws_url(TestServer.start(self(), :idle))
+    url = ws_url(TestServer.start())
 
     capture_log(fn ->
       client = connect_client!(url: url, on_disconnect: {:stop, :gone})
@@ -993,6 +1004,10 @@ defmodule JulepTest do
       assert_receive {:EXIT, ^client, :gone}
     end)
   end
+
+  # An upgrade that answers with the subprotocol the server chooses.
+  defp choose(subprotocol),
+    do: &Plug.Conn.put_resp_header(&1, "sec-websocket-protocol", subprotocol)
 
   defp unique_name, do: :"julep_test_#{System.unique_integer([:positive])}"
 

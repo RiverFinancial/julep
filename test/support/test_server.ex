@@ -3,29 +3,28 @@ defmodule Julep.TestServer do
   # Bandit WebSocket servers for tests, plaintext or TLS, stopped with the test.
   # Clients connect to the /ws path.
   #
-  # Modes:
-  #   :echo                            - echo text and binary frames
-  #   :idle                            - accept and never send
-  #   :manual                          - report {:server, pid}, then push a frame
-  #                                      on {:push, frame}, or close on :close or
-  #                                      {:close, reason}
-  #   {:subprotocol, name}             - choose that subprotocol, then idle
-  #   {:reject_upgrade, status}        - answer the upgrade with that status
-  #   {:manual_reject_upgrade, status} - report {:upgrade_pending, pid}, then
-  #                                      answer with that status on :reject
+  # Options:
+  #   :echo    - echo text and binary frames. Defaults to false.
+  #   :upgrade - a function that takes the upgrade request's Plug.Conn and
+  #              returns it. Answer it there to refuse the upgrade, or add
+  #              headers to the 101. Defaults to accepting it as it is.
   #
-  # Every mode reports {:upgrade, query, headers} for the upgrade request, and
-  # :server_pinged or :server_ponged for inbound control frames.
+  # A server reports to the test that started it: {:upgrade, query, headers}
+  # for each upgrade request, {:server, pid} for each WebSocket it accepts, and
+  # :server_pinged or :server_ponged for inbound control frames. That pid pushes
+  # a frame on {:push, frame} and closes on :close or {:close, reason}.
 
   import ExUnit.Callbacks, only: [start_supervised!: 1]
 
-  @spec start(pid(), term()) :: :inet.port_number()
-  def start(test, mode \\ :echo), do: listen(test, mode, :http, [])
+  @type option :: {:echo, boolean()} | {:upgrade, (Plug.Conn.t() -> Plug.Conn.t())}
 
-  @spec start_tls(pid(), term()) :: {:inet.port_number(), [:public_key.der_encoded()]}
-  def start_tls(test, mode \\ :echo) do
+  @spec start([option()]) :: :inet.port_number()
+  def start(opts \\ []), do: listen(opts, :http, [])
+
+  @spec start_tls([option()]) :: {:inet.port_number(), [:public_key.der_encoded()]}
+  def start_tls(opts \\ []) do
     {server_opts, cacerts} = Julep.TestTLS.origin()
-    {listen(test, mode, :https, server_opts), cacerts}
+    {listen(opts, :https, server_opts), cacerts}
   end
 
   @spec free_port() :: :inet.port_number()
@@ -38,9 +37,12 @@ defmodule Julep.TestServer do
 
   # A zero shutdown timeout stops the server at once, even with a handler parked
   # mid-request, rather than waiting 15 seconds for it to drain.
-  defp listen(test, mode, scheme, transport_options) do
+  defp listen(opts, scheme, transport_options) do
+    opts = Keyword.validate!(opts, echo: false, upgrade: & &1)
+    state = %{test: self(), echo: opts[:echo], upgrade: opts[:upgrade]}
+
     opts = [
-      plug: {Julep.TestServer.Router, %{test: test, mode: mode}},
+      plug: {Julep.TestServer.Router, state},
       scheme: scheme,
       ip: :loopback,
       port: 0,
@@ -66,24 +68,12 @@ defmodule Julep.TestServer.Router do
   def call(%Plug.Conn{request_path: "/ws"} = conn, state) do
     send(state.test, {:upgrade, conn.query_string, Map.new(conn.req_headers)})
 
-    case state.mode do
-      {:reject_upgrade, status} ->
-        Plug.Conn.send_resp(conn, status, "rejected")
-
-      {:manual_reject_upgrade, status} ->
-        send(state.test, {:upgrade_pending, self()})
-
-        receive do
-          :reject -> Plug.Conn.send_resp(conn, status, "rejected")
-        end
-
-      {:subprotocol, name} ->
-        conn
-        |> Plug.Conn.put_resp_header("sec-websocket-protocol", name)
-        |> Plug.Conn.upgrade_adapter(:websocket, {Julep.TestServer.Handler, state, []})
-
-      _mode ->
+    case state.upgrade.(conn) do
+      %Plug.Conn{state: :unset} = conn ->
         Plug.Conn.upgrade_adapter(conn, :websocket, {Julep.TestServer.Handler, state, []})
+
+      answered ->
+        answered
     end
   end
 
@@ -96,15 +86,13 @@ defmodule Julep.TestServer.Handler do
   @behaviour WebSock
 
   @impl WebSock
-  def init(%{mode: :manual} = state) do
+  def init(state) do
     send(state.test, {:server, self()})
     {:ok, state}
   end
 
-  def init(state), do: {:ok, state}
-
   @impl WebSock
-  def handle_in({payload, opcode: opcode}, %{mode: :echo} = state),
+  def handle_in({payload, opcode: opcode}, %{echo: true} = state),
     do: {:push, {opcode, payload}, state}
 
   def handle_in(_frame, state), do: {:ok, state}

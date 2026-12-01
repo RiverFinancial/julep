@@ -11,18 +11,19 @@ defmodule Julep.TestProxy do
 
   import ExUnit.Callbacks, only: [start_supervised!: 1]
 
-  @spec start(pid(), term()) :: :inet.port_number()
-  def start(test, mode \\ :tunnel), do: launch(test, mode, :gen_tcp, [])
+  @spec start(term()) :: :inet.port_number()
+  def start(mode \\ :tunnel), do: launch(mode, :gen_tcp, [])
 
-  @spec start_tls(pid(), term()) :: {:inet.port_number(), [:public_key.der_encoded()]}
-  def start_tls(test, mode \\ :tunnel) do
+  @spec start_tls(term()) :: {:inet.port_number(), [:public_key.der_encoded()]}
+  def start_tls(mode \\ :tunnel) do
     {server_opts, cacerts} = Julep.TestTLS.proxy()
-    {launch(test, mode, :ssl, server_opts), cacerts}
+    {launch(mode, :ssl, server_opts), cacerts}
   end
 
-  defp launch(test, mode, transport, tls_opts) do
+  defp launch(mode, transport, tls_opts) do
     ready = make_ref()
     caller = self()
+    test = self()
 
     serve = fn ->
       opts = [:binary, packet: :line, active: false, reuseaddr: true, ip: {127, 0, 0, 1}]

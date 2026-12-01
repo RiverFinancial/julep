@@ -4,7 +4,7 @@ defmodule Julep.RelayTest do
   alias Julep.Relay
 
   test "relays the connection and its frames to the caller" do
-    {:ok, client} = Relay.start_link(url: ws_url(TestServer.start(self(), :echo)))
+    {:ok, client} = Relay.start_link(url: ws_url(TestServer.start(echo: true)))
     assert_receive {Relay, ^client, :connected}
 
     assert :ok == Julep.send(client, [{:text, "hello"}, {:binary, <<1, 2>>}])
@@ -14,7 +14,7 @@ defmodule Julep.RelayTest do
   end
 
   test "waits for the first connection with connect/1" do
-    assert {:ok, client} = Relay.connect(url: ws_url(TestServer.start(self(), :echo)))
+    assert {:ok, client} = Relay.connect(url: ws_url(TestServer.start(echo: true)))
 
     assert :ok == Julep.send(client, {:text, "ready"})
     assert_receive {Relay, ^client, {:frame, {:text, "ready"}}}
@@ -29,7 +29,7 @@ defmodule Julep.RelayTest do
     test = self()
     owner = spawn_link(fn -> forward(test) end)
 
-    {:ok, client} = Relay.start_link(url: ws_url(TestServer.start(self(), :echo)), owner: owner)
+    {:ok, client} = Relay.start_link(url: ws_url(TestServer.start(echo: true)), owner: owner)
 
     assert_receive {:forwarded, {Relay, ^client, :connected}}
 
@@ -40,7 +40,7 @@ defmodule Julep.RelayTest do
   end
 
   test "relays a disconnect and reconnects by default" do
-    port = TestServer.start(self(), :manual)
+    port = TestServer.start()
     {:ok, client} = Relay.start_link(url: ws_url(port), backoff: fn _failures -> 0 end)
     assert_receive {Relay, ^client, :connected}
     assert_receive {:server, server}
@@ -66,7 +66,7 @@ defmodule Julep.RelayTest do
   test "stops when its owner exits" do
     Process.flag(:trap_exit, true)
     owner = spawn(fn -> Process.sleep(:infinity) end)
-    {:ok, client} = Relay.start_link(url: ws_url(TestServer.start(self(), :idle)), owner: owner)
+    {:ok, client} = Relay.start_link(url: ws_url(TestServer.start()), owner: owner)
 
     Process.exit(owner, :kill)
 
@@ -74,7 +74,7 @@ defmodule Julep.RelayTest do
   end
 
   test "ignores a message it does not know" do
-    {:ok, client} = Relay.start_link(url: ws_url(TestServer.start(self(), :echo)))
+    {:ok, client} = Relay.start_link(url: ws_url(TestServer.start(echo: true)))
     assert_receive {Relay, ^client, :connected}
 
     send(client, :unknown)

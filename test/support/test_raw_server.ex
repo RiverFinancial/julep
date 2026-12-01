@@ -5,15 +5,17 @@ defmodule Julep.TestRawServer do
   # the upgrade by hand, appending `after_upgrade` to the same write, reports
   # {:raw_server, pid}, then reports {:raw_frame, opcode} for each frame the
   # client sends, and {:raw_close, code, reason} for a close frame that carries
-  # them. It writes `bytes` on {:send, bytes} and stops reading on :stall. It
+  # them. It writes `bytes` on {:push, bytes} and stops reading on :stall. It
   # never answers anything.
 
   import ExUnit.Callbacks, only: [start_supervised!: 1]
 
   @guid "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-  @spec start(pid(), binary()) :: :inet.port_number()
-  def start(test, after_upgrade \\ <<>>) do
+  @spec start(binary()) :: :inet.port_number()
+  def start(after_upgrade \\ <<>>) do
+    test = self()
+
     {:ok, listener} =
       :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: true])
 
@@ -48,7 +50,7 @@ defmodule Julep.TestRawServer do
         Enum.each(frames(data), &report(test, &1))
         loop(socket, test)
 
-      {:send, bytes} ->
+      {:push, bytes} ->
         :ok = :gen_tcp.send(socket, bytes)
         loop(socket, test)
 
