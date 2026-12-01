@@ -787,6 +787,19 @@ defmodule JulepTest do
       assert stop.duration >= 0
     end
 
+    test "reports the subprotocol the server chose, or that it chose none" do
+      chosen = ws_url(TestServer.start(self(), {:subprotocol, "v1"}))
+      none = ws_url(TestServer.start(self(), :idle))
+      attach([[:julep, :connect, :stop]], chosen)
+      attach([[:julep, :connect, :stop]], none)
+
+      start_client(url: chosen, subprotocols: ["v2", "v1"])
+      start_client(url: none, subprotocols: ["v2", "v1"])
+
+      assert_receive {:telemetry, _event, _stop, %{url: ^chosen, result: :ok, subprotocol: "v1"}}
+      assert_receive {:telemetry, _event, _stop, %{url: ^none, result: :ok, subprotocol: nil}}
+    end
+
     test "numbers consecutive failed attempts" do
       url = ws_url(TestServer.free_port())
       attach([[:julep, :connect, :start]], url)

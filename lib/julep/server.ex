@@ -273,7 +273,13 @@ defmodule Julep.Server do
   end
 
   defp handle_event({:upgraded, response}, %State{phase: :upgrading} = state) do
-    since = Telemetry.emit_connect_stop_event(state.metadata, state.since, state.attempt, :ok)
+    since =
+      Telemetry.emit_connect_stop_event(
+        state.metadata,
+        state.since,
+        state.attempt,
+        {:ok, response.subprotocol}
+      )
 
     state =
       state

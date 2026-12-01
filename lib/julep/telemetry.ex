@@ -19,7 +19,9 @@ defmodule Julep.Telemetry do
     * `[:julep, :connect, :stop]` - the attempt ends.
       * Measurements: `:duration`.
       * Metadata: `:attempt`, and `:result`, which is `:ok` or
-        `{:error, reason}` with a `t:Julep.disconnect_reason/0`.
+        `{:error, reason}` with a `t:Julep.disconnect_reason/0`. When the
+        result is `:ok`, also `:subprotocol`, the subprotocol the server
+        chose, or `nil` if it chose none.
 
   ## Disconnects
 
@@ -51,19 +53,23 @@ defmodule Julep.Telemetry do
   end
 
   @doc false
-  @spec emit_connect_stop_event(map(), integer(), pos_integer(), :ok | {:error, term()}) ::
-          integer()
+  @spec emit_connect_stop_event(
+          map(),
+          integer(),
+          pos_integer(),
+          {:ok, subprotocol :: String.t() | nil} | {:error, term()}
+        ) :: integer()
   def emit_connect_stop_event(metadata, started, attempt, result) do
     now = System.monotonic_time()
+    metadata = metadata |> Map.put(:attempt, attempt) |> Map.merge(outcome(result))
 
-    :telemetry.execute(
-      [:julep, :connect, :stop],
-      %{duration: now - started},
-      Map.merge(metadata, %{attempt: attempt, result: result})
-    )
+    :telemetry.execute([:julep, :connect, :stop], %{duration: now - started}, metadata)
 
     now
   end
+
+  defp outcome({:ok, subprotocol}), do: %{result: :ok, subprotocol: subprotocol}
+  defp outcome({:error, _reason} = result), do: %{result: result}
 
   @doc false
   @spec emit_disconnect_event(map(), integer(), term(), {:reconnect, non_neg_integer()} | :stop) ::
