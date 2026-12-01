@@ -9,6 +9,7 @@ defmodule Julep.TestServer do
   #   :manual                          - report {:server, pid}, then push a frame
   #                                      on {:push, frame}, or close on :close or
   #                                      {:close, reason}
+  #   {:subprotocol, name}             - choose that subprotocol, then idle
   #   {:reject_upgrade, status}        - answer the upgrade with that status
   #   {:manual_reject_upgrade, status} - report {:upgrade_pending, pid}, then
   #                                      answer with that status on :reject
@@ -75,6 +76,11 @@ defmodule Julep.TestServer.Router do
         receive do
           :reject -> Plug.Conn.send_resp(conn, status, "rejected")
         end
+
+      {:subprotocol, name} ->
+        conn
+        |> Plug.Conn.put_resp_header("sec-websocket-protocol", name)
+        |> Plug.Conn.upgrade_adapter(:websocket, {Julep.TestServer.Handler, state, []})
 
       _mode ->
         Plug.Conn.upgrade_adapter(conn, :websocket, {Julep.TestServer.Handler, state, []})

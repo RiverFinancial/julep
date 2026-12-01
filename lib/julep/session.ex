@@ -12,6 +12,7 @@ defmodule Julep.Session do
     :ref,
     :websocket,
     :frame_check,
+    subprotocols: [],
     upgrade_headers: [],
     early_data: []
   ]
@@ -20,6 +21,7 @@ defmodule Julep.Session do
           conn: Mint.HTTP.t(),
           ref: Mint.Types.request_ref(),
           websocket: Mint.WebSocket.t() | nil,
+          subprotocols: [String.t()],
           upgrade_headers: Mint.Types.headers(),
           early_data: iodata(),
           frame_check: FrameCheck.t()
@@ -32,7 +34,13 @@ defmodule Julep.Session do
   def upgrade(conn, {scheme, target, headers}, frame_check \\ FrameCheck.new()) do
     with {:ok, conn} <- activate(conn),
          {:ok, conn, ref} <- request_upgrade(scheme, conn, target, headers) do
-      {:ok, %__MODULE__{conn: conn, ref: ref, frame_check: frame_check}}
+      {:ok,
+       %__MODULE__{
+         conn: conn,
+         ref: ref,
+         frame_check: frame_check,
+         subprotocols: extract_requested_subprotocols(headers)
+       }}
     end
   end
 
@@ -122,10 +130,38 @@ defmodule Julep.Session do
   defp upgrade_responses([{:data, ref, data} | rest], %{ref: ref} = session),
     do: upgrade_responses(rest, %{session | early_data: [session.early_data, data]})
 
-  defp upgrade_responses([{:done, ref} | _rest], %{ref: ref} = session), do: establish(session)
+  defp upgrade_responses([{:done, ref} | _rest], %{ref: ref} = session) do
+    case check_subprotocol(session.upgrade_headers, session.subprotocols) do
+      {:ok, _subprotocol} -> establish(session)
+      {:error, reason} -> {:error, session, {:upgrade_error, reason}}
+    end
+  end
 
   defp upgrade_responses([{:error, ref, error} | _rest], %{ref: ref} = session),
     do: {:error, session, {:upgrade_error, Reason.error_from_mint(error)}}
+
+  defp extract_requested_subprotocols(headers) do
+    headers
+    |> Enum.filter(fn {name, _value} -> String.downcase(name) == "sec-websocket-protocol" end)
+    |> Enum.flat_map(fn {_name, value} -> String.split(value, ",") end)
+    |> Enum.map(&String.trim/1)
+  end
+
+  # RFC 6455 section 4.1 fails a connection whose server names a subprotocol
+  # the client did not request. A server may also choose none.
+  defp check_subprotocol(response_headers, requested) do
+    case List.keyfind(response_headers, "sec-websocket-protocol", 0) do
+      nil ->
+        {:ok, nil}
+
+      {_name, subprotocol} ->
+        if subprotocol in requested do
+          {:ok, subprotocol}
+        else
+          {:error, :unrequested_subprotocol}
+        end
+    end
+  end
 
   # Mint.WebSocket.new/4 has to run while handling the message that completed
   # the 101: frame bytes that reach Mint's plain HTTP/1 parser after it make Mint

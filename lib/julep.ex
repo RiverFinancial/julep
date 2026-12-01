@@ -347,6 +347,9 @@ defmodule Julep do
     * `:proxy` - a `Julep.Proxy` to tunnel through. Only `wss://` URLs can be
       proxied. Defaults to `nil`, which connects directly.
     * `:subprotocols` - WebSocket subprotocols to request, most preferred first.
+      The server may choose one of them or none. If it names one the client
+      did not request, the attempt fails with
+      `{:upgrade_error, :unrequested_subprotocol}`.
     * `:max_frame_size` - the largest text or binary frame to accept from the
       server, in bytes, counted across its fragments. A larger one drops the
       connection with `{:ws_error, :oversized_frame}` before it is read into

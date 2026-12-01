@@ -72,6 +72,31 @@ defmodule JulepTest do
       assert_receive {:disconnected, {:upgrade_error, :invalid_request_target}}
     end
 
+    test "connects to a server that chooses a subprotocol the client requested" do
+      url = ws_url(TestServer.start(self(), {:subprotocol, "v1"}))
+
+      start_client(url: url, subprotocols: ["v2", "v1"])
+
+      assert_receive {:connected, 1}
+    end
+
+    test "connects to a server that chooses a subprotocol requested through prepare/3" do
+      url = ws_url(TestServer.start(self(), {:subprotocol, "v1"}))
+
+      start_client(url: url, header: {"sec-websocket-protocol", "v1"})
+
+      assert_receive {:connected, 1}
+    end
+
+    test "refuses a server that chooses a subprotocol the client did not request" do
+      url = ws_url(TestServer.start(self(), {:subprotocol, "v3"}))
+
+      start_client(url: url, subprotocols: ["v2", "v1"], on_disconnect: {:stop, :normal})
+
+      assert_receive {:disconnected, {:upgrade_error, :unrequested_subprotocol}}
+      refute_received {:connected, _count}
+    end
+
     test "sends the prepared upgrade headers" do
       port = TestServer.start(self(), :idle)
 

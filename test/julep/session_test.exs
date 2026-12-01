@@ -87,6 +87,42 @@ defmodule Julep.SessionTest do
       assert {:error, %Session{}, {:upgrade_error, :invalid_nonce}} = stream(session)
     end
 
+    test "accepts a subprotocol the request asked for" do
+      {session, socket, request} = request([{"sec-websocket-protocol", "v2, v1"}])
+      :ok = :gen_tcp.send(socket, response(request, "sec-websocket-protocol: v1\r\n"))
+
+      assert {:ok, %Session{}, [:upgraded]} = stream(session)
+    end
+
+    test "accepts one asked for in a header of its own, whatever the case of its name" do
+      headers = [{"sec-websocket-protocol", "v2"}, {"Sec-WebSocket-Protocol", "v1"}]
+      {session, socket, request} = request(headers)
+      :ok = :gen_tcp.send(socket, response(request, "sec-websocket-protocol: v1\r\n"))
+
+      assert {:ok, %Session{}, [:upgraded]} = stream(session)
+    end
+
+    test "accepts a server that chooses none of the subprotocols asked for" do
+      {session, socket, request} = request([{"sec-websocket-protocol", "v2, v1"}])
+      :ok = :gen_tcp.send(socket, response(request))
+
+      assert {:ok, %Session{}, [:upgraded]} = stream(session)
+    end
+
+    test "reports an upgrade error for a subprotocol the request did not ask for" do
+      {session, socket, request} = request([{"sec-websocket-protocol", "v2, v1"}])
+      :ok = :gen_tcp.send(socket, response(request, "sec-websocket-protocol: v3\r\n"))
+
+      assert {:error, %Session{}, {:upgrade_error, :unrequested_subprotocol}} = stream(session)
+    end
+
+    test "reports an upgrade error for a subprotocol when the request asked for none" do
+      {session, socket, request} = request()
+      :ok = :gen_tcp.send(socket, response(request, "sec-websocket-protocol: v1\r\n"))
+
+      assert {:error, %Session{}, {:upgrade_error, :unrequested_subprotocol}} = stream(session)
+    end
+
     test "reports an upgrade error when the socket closes first" do
       {session, socket, _request} = request()
       :ok = :gen_tcp.close(socket)
@@ -202,9 +238,9 @@ defmodule Julep.SessionTest do
     {conn, socket}
   end
 
-  defp request do
+  defp request(headers \\ []) do
     {conn, socket} = open()
-    {:ok, session} = Session.upgrade(conn, {:ws, "/ws", [{"x-test", "1"}]})
+    {:ok, session} = Session.upgrade(conn, {:ws, "/ws", [{"x-test", "1"} | headers]})
     {:ok, request} = :gen_tcp.recv(socket, 0, 1_000)
     {session, socket, request}
   end
@@ -216,12 +252,13 @@ defmodule Julep.SessionTest do
     {session, socket}
   end
 
-  defp response(request) do
+  defp response(request, headers \\ "") do
     [_header, key] = Regex.run(~r/sec-websocket-key: (\S+)/, request)
     accept = Base.encode64(:crypto.hash(:sha, key <> @guid))
 
     "HTTP/1.1 101 Switching Protocols\r\n" <>
       "upgrade: websocket\r\nconnection: Upgrade\r\n" <>
+      headers <>
       "sec-websocket-accept: #{accept}\r\n\r\n"
   end
 
