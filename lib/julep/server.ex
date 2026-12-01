@@ -108,23 +108,12 @@ defmodule Julep.Server do
   def handle_info({:DOWN, ref, :process, pid, reason}, %State{dial: {pid, ref}} = state),
     do: disconnect({:open_error, reason}, %{state | dial: nil})
 
-  def handle_info({Timers, :connect}, %State{phase: phase} = state) when is_connecting(phase),
-    do: disconnect(:connect_timeout, state)
-
-  def handle_info({Timers, :reconnect}, %State{phase: :reconnecting} = state), do: connect(state)
-
-  def handle_info({Timers, :idle}, %State{phase: :connected} = state),
-    do: disconnect(:idle_timeout, state)
-
-  def handle_info({Timers, :keepalive}, %State{phase: :connected} = state),
-    do: send_frames!([:ping], arm(state, :keepalive, state.policy.keepalive))
-
-  def handle_info({Timers, :close}, %State{phase: :closing} = state),
-    do: disconnect(:close_timeout, state)
-
-  # Disarming cannot recall a timer message that is already in the mailbox, so
-  # one can arrive in a phase it no longer applies to.
-  def handle_info({Timers, _name}, state), do: {:noreply, state}
+  def handle_info({:timeout, ref, {Timers, name}}, state) do
+    case Timers.expire(state.timers, name, ref) do
+      {:ok, timers} -> timeout(name, %{state | timers: timers})
+      :stale -> {:noreply, state}
+    end
+  end
 
   # Late traffic from a socket this client has already closed.
   def handle_info({tag, _socket, _data}, state)
@@ -136,6 +125,22 @@ defmodule Julep.Server do
 
   def handle_info(message, state),
     do: apply_handler(state, Handler.handle_info(state.handler, message))
+
+  defp timeout(:connect, %State{phase: phase} = state) when is_connecting(phase),
+    do: disconnect(:connect_timeout, state)
+
+  defp timeout(:reconnect, %State{phase: :reconnecting} = state), do: connect(state)
+
+  defp timeout(:idle, %State{phase: :connected} = state), do: disconnect(:idle_timeout, state)
+
+  defp timeout(:keepalive, %State{phase: :connected} = state),
+    do: send_frames!([:ping], arm(state, :keepalive, state.policy.keepalive))
+
+  defp timeout(:close, %State{phase: :closing} = state), do: disconnect(:close_timeout, state)
+
+  # The idle and keepalive timers stay armed while the client waits for the
+  # server to answer its close, where they have nothing to do.
+  defp timeout(_name, state), do: {:noreply, state}
 
   @impl GenServer
   def handle_call({__MODULE__, :await}, from, state) do

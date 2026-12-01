@@ -292,7 +292,7 @@ defmodule JulepTest do
 
       # The close timer's own message, so the test does not wait the timer out.
       # "gives up on a close the server never answers" lets the real one fire.
-      send(client, {Julep.Timers, :close})
+      fire(client, :close)
       assert_receive {:disconnected, :close_timeout}
     end
 
@@ -705,15 +705,32 @@ defmodule JulepTest do
   end
 
   describe "stale messages" do
-    test "ignores a timer that fires in a phase it no longer applies to" do
-      client = start_client(url: ws_url(TestServer.start(self(), :idle)))
+    test "ignores an idle timer that fired just before a frame armed it again" do
+      url = ws_url(TestServer.start(self(), :manual))
+      client = start_client(url: url, idle_timeout: :timer.minutes(1))
       assert_receive {:connected, 1}
+      assert_receive {:server, server}
+      fired = timer_message(client, :idle)
 
-      send(client, {Julep.Timers, :close})
-      send(client, {Julep.Timers, :reconnect})
+      send(server, {:push, {:text, "alive"}})
+      assert_receive {:frame, :text, "alive"}
+      send(client, fired)
 
       sync(client)
-      refute_received {:info, {Julep.Timers, _name}}
+      refute_received {:info, ^fired}
+      refute_received {:disconnected, _reason}
+    end
+
+    test "ignores an idle timer that fires while waiting for the server's close" do
+      url = ws_url(TestRawServer.start(self()))
+      opts = [idle_timeout: :timer.minutes(1), close_timeout: :timer.minutes(1)]
+      client = start_client([url: url] ++ opts)
+      assert_receive {:connected, 1}
+      assert :ok == Julep.send(client, :close)
+
+      fire(client, :idle)
+
+      assert :sys.get_state(client).phase == :closing
       refute_received {:disconnected, _reason}
     end
 
@@ -952,7 +969,7 @@ defmodule JulepTest do
       # The call wait_until_connected/2 makes, then the connect timer's own
       # message. Both go from this process, so the client takes them in order.
       request = :gen_server.send_request(client, {Julep.Server, :await})
-      send(client, {Julep.Timers, :connect})
+      fire(client, :connect)
 
       assert {:reply, {:error, :connect_timeout}} = :gen_server.receive_response(request, 1_000)
     end
@@ -1022,6 +1039,14 @@ defmodule JulepTest do
       assert_receive {:EXIT, ^client, :gone}
     end)
   end
+
+  # The message the client's timer delivers when it fires.
+  defp timer_message(client, name) do
+    ref = Map.fetch!(:sys.get_state(client).timers, name)
+    {:timeout, ref, {Julep.Timers, name}}
+  end
+
+  defp fire(client, name), do: send(client, timer_message(client, name))
 
   defp unique_name, do: :"julep_test_#{System.unique_integer([:positive])}"
 

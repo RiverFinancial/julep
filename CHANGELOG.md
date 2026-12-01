@@ -27,3 +27,5 @@ Since `0.1.0-rc.1`:
     not request is refused, with `{:upgrade_error, :unrequested_subprotocol}`.
   * Fixed: a crash report no longer shows the frames of a `Julep.send/3` or
     `Julep.cast/2` when it fails.
+  * Fixed: a frame that arrives just as `:idle_timeout` runs out no longer
+    drops the connection with `:idle_timeout`.
