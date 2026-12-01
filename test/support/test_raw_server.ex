@@ -2,11 +2,14 @@ defmodule Julep.TestRawServer do
   @moduledoc false
   # A bare-socket WebSocket server for protocol cases Bandit won't produce, such
   # as ignoring a close frame or sending frames a client must reject. It answers
-  # the upgrade by hand, appending `after_upgrade` to the same write, reports
-  # {:raw_server, pid}, then reports {:raw_frame, opcode} for each frame the
-  # client sends, and {:raw_close, code, reason} for a close frame that carries
-  # them. It writes `bytes` on {:push, bytes} and stops reading on :stall. It
-  # never answers anything.
+  # the upgrade by hand, appending `after_upgrade` to the same write, and never
+  # answers anything after that.
+  #
+  # It reports to the test that started it as the Bandit server does, as
+  # {:server, pid, event}: :accepted once it has answered the upgrade,
+  # {:frame, type} for each frame the client sends, and {:close, code, reason}
+  # for a close frame that carries them. It writes `bytes` on {:push, bytes} and
+  # stops reading on :stall.
 
   import ExUnit.Callbacks, only: [start_supervised!: 1]
 
@@ -38,7 +41,7 @@ defmodule Julep.TestRawServer do
         after_upgrade
       ])
 
-    send(test, {:raw_server, self()})
+    send(test, {:server, self(), :accepted})
     loop(socket, test)
   end
 
@@ -82,11 +85,11 @@ defmodule Julep.TestRawServer do
   end
 
   defp report(test, {:close, <<code::16, reason::binary>>}) do
-    send(test, {:raw_frame, :close})
-    send(test, {:raw_close, code, reason})
+    send(test, {:server, self(), {:frame, :close}})
+    send(test, {:server, self(), {:close, code, reason}})
   end
 
-  defp report(test, {opcode, _payload}), do: send(test, {:raw_frame, opcode})
+  defp report(test, {opcode, _payload}), do: send(test, {:server, self(), {:frame, opcode}})
 
   # Client frames are masked; the tests only send short ones.
   defp frames(<<_fin::1, _rsv::3, opcode::4, 1::1, len::7, mask::binary-size(4), rest::binary>>)

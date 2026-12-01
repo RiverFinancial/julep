@@ -43,7 +43,7 @@ defmodule Julep.RelayTest do
     port = TestServer.start()
     {:ok, client} = Relay.start_link(url: ws_url(port), backoff: fn _failures -> 0 end)
     assert_receive {Relay, ^client, :connected}
-    assert_receive {:server, server}
+    assert_receive {:server, server, :accepted}
 
     send(server, :close)
 

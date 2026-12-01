@@ -2,8 +2,8 @@ defmodule Julep.TestProxy do
   @moduledoc false
   # An in-process HTTP CONNECT proxy for tests, plaintext or TLS, stopped with
   # the test. It handles connections one at a time and reports
-  # {:proxy_connect, "host:port", headers} for each CONNECT, with headers as
-  # downcased {name, value} tuples.
+  # {:proxy, pid, {:connect, "host:port", headers}} for each CONNECT, with
+  # headers as downcased {name, value} tuples.
   #
   # Modes:
   #   :tunnel            - dial the origin, answer 200 and relay bytes both ways
@@ -63,7 +63,8 @@ defmodule Julep.TestProxy do
     case transport.recv(client, 0, 5_000) do
       {:ok, request_line} ->
         ["CONNECT", host_port | _version] = String.split(String.trim(request_line), " ")
-        send(test, {:proxy_connect, host_port, read_headers(client, transport, [])})
+        headers = read_headers(client, transport, [])
+        send(test, {:proxy, self(), {:connect, host_port, headers}})
         respond(client, host_port, mode, transport)
 
       {:error, _reason} ->

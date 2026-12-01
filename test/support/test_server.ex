@@ -9,10 +9,11 @@ defmodule Julep.TestServer do
   #              returns it. Answer it there to refuse the upgrade, or add
   #              headers to the 101. Defaults to accepting it as it is.
   #
-  # A server reports to the test that started it: {:upgrade, query, headers}
-  # for each upgrade request, {:server, pid} for each WebSocket it accepts, and
-  # :server_pinged or :server_ponged for inbound control frames. That pid pushes
-  # a frame on {:push, frame} and closes on :close or {:close, reason}.
+  # A server reports to the test that started it, as {:server, pid, event}:
+  # {:upgrade_request, query, headers} for each upgrade request, :accepted for
+  # each WebSocket it accepts and {:frame, type} for each frame it receives. The
+  # pid is the connection's own. It pushes a frame on {:push, frame} and closes
+  # on :close or {:close, reason}.
 
   import ExUnit.Callbacks, only: [start_supervised!: 1]
 
@@ -66,7 +67,8 @@ defmodule Julep.TestServer.Router do
 
   @impl Plug
   def call(%Plug.Conn{request_path: "/ws"} = conn, state) do
-    send(state.test, {:upgrade, conn.query_string, Map.new(conn.req_headers)})
+    request = {:upgrade_request, conn.query_string, Map.new(conn.req_headers)}
+    send(state.test, {:server, self(), request})
 
     case state.upgrade.(conn) do
       %Plug.Conn{state: :unset} = conn ->
@@ -87,24 +89,24 @@ defmodule Julep.TestServer.Handler do
 
   @impl WebSock
   def init(state) do
-    send(state.test, {:server, self()})
+    send(state.test, {:server, self(), :accepted})
     {:ok, state}
   end
 
   @impl WebSock
-  def handle_in({payload, opcode: opcode}, %{echo: true} = state),
-    do: {:push, {opcode, payload}, state}
+  def handle_in({payload, opcode: opcode}, state) do
+    send(state.test, {:server, self(), {:frame, opcode}})
 
-  def handle_in(_frame, state), do: {:ok, state}
-
-  @impl WebSock
-  def handle_control({_payload, opcode: :ping}, state) do
-    send(state.test, :server_pinged)
-    {:ok, state}
+    if state.echo do
+      {:push, {opcode, payload}, state}
+    else
+      {:ok, state}
+    end
   end
 
-  def handle_control({_payload, opcode: :pong}, state) do
-    send(state.test, :server_ponged)
+  @impl WebSock
+  def handle_control({_payload, opcode: opcode}, state) do
+    send(state.test, {:server, self(), {:frame, opcode}})
     {:ok, state}
   end
 

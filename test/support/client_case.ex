@@ -33,7 +33,7 @@ defmodule Julep.ClientCase do
   # Starts a test client and waits for its first connection.
   def connect_client!(opts) do
     client = start_client!(opts)
-    assert_receive {:connected, 1}
+    assert_receive {:client, ^client, {:connected, 1}}
     client
   end
 
@@ -66,7 +66,7 @@ defmodule Julep.ClientCase do
   def sync(client) do
     barrier = make_ref()
     send(client, barrier)
-    assert_receive {:info, ^barrier}
+    assert_receive {:client, ^client, {:info, ^barrier}}
   end
 
   # The message the client's timer delivers when it fires.
