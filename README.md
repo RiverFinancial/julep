@@ -13,7 +13,8 @@ what a long-lived connection needs:
   * Lets you sign or shape the request on every connection attempt.
   * Tunnels through HTTP and HTTPS proxies.
   * Emits `:telemetry` for connection attempts, disconnects and frames.
-  * Applies stricter frame checks than `Mint.WebSocket`, per RFC 6455.
+  * Applies stricter frame checks than `Mint.WebSocket`, per RFC 6455, and can
+    cap the size of a frame.
 
 Julep is at a release candidate, and its API may change before 0.1.0.
 
