@@ -1,7 +1,7 @@
 defmodule Julep.MixProject do
   use Mix.Project
 
-  @version "0.1.0-rc.2"
+  @version "0.1.0"
   @source_url "https://github.com/RiverFinancial/julep"
 
   def project do

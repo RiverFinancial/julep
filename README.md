@@ -16,8 +16,6 @@ what a long-lived connection needs:
   * Applies stricter frame checks than `Mint.WebSocket`, per RFC 6455, and can
     cap the size of a frame.
 
-Julep is at a release candidate, and its API may change before 0.1.0.
-
 ## Installation
 
 Requires Elixir 1.17 or later. Tested on OTP 27 to 29.
@@ -25,7 +23,7 @@ Requires Elixir 1.17 or later. Tested on OTP 27 to 29.
 ```elixir
 def deps do
   [
-    {:julep, "~> 0.1.0-rc.2"}
+    {:julep, "~> 0.1.0"}
   ]
 end
 ```
